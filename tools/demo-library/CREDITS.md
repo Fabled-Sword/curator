@@ -1,0 +1,71 @@
+Works from the Art Institute of Chicago, public domain (CC0):
+
+- Katsushika Hokusai, *A Mild Breeze on a Fine Day (Gaifu kaisei), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/87005
+- Katsushika Hokusai, *Shower Below the Summit (Sanka hakuu), from the series "Thirty-Six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/87008
+- Katsushika Hokusai, *Under the Wave off Kanagawa (Kanagawa oki nami ura), also known as The Great Wave, from the series "Thirty-Six Views of Mount Fuji (Fugaku sanjūrokkei)"*, 1830/33. https://www.artic.edu/artworks/24645
+- Katsushika Hokusai, *Hodogaya on the Tokaido (Tokaido Hodogaya), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/86996
+- Katsushika Hokusai, *Goten Hill at Shinagawa on the Tokaido (Tokaido Shinagawa Gotenyama), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/24756
+- Katsushika Hokusai, *Yoshida on the Tokaido (Tokaido Yoshida), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, 1830/33. https://www.artic.edu/artworks/24732
+- Katsushika Hokusai, *Beneath Mannen Bridge in Fukagawa (Fukagawa Mannenbashi shita) from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/24746
+- Katsushika Hokusai, *Tama River in Musashi Province (Bushu Tamagawa), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/24790
+- Katsushika Hokusai, *Viewing Sunset over the Ryogoku Bridge from the Onmaya Embankment (Onmayagashi yori Ryogokubashi sekiyo o miru), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/10914
+- Katsushika Hokusai, *Snowy Morning from Koishikawa (Koishikawa yuki no ashita), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/13265
+- Katsushika Hokusai, *Kajikazawa in Kai Province (Koshu Kajikazawa), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/18969
+- Katsushika Hokusai, *Mishima Pass in Kai Province (Koshu Mishimagoe), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/24786
+- Katsushika Hokusai, *Inume Pass in Kai Province (Koshu Inume-toge), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/24794
+- Katsushika Hokusai, *Enoshima Island in Sagami Province (Soshu Enoshima), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/24739
+- Katsushika Hokusai, *Tatekawa River Lumberyard at Honjo (Honjo Tatekawa), from the series "Thirty-six Views of Mount Fuji (Fugaku sanjurokkei)"*, c. 1830/33. https://www.artic.edu/artworks/36674
+- Utagawa Hiroshige, *Plum Garden at Kameido (Kameido Umeyashiki), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1857. https://www.artic.edu/artworks/26577
+- Utagawa Hiroshige, *Hilltop View from Yushima Tenjin Shrine (Yushima Tenjin sakaue tenbo), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1856. https://www.artic.edu/artworks/13171
+- Utagawa Hiroshige, *Ryogoku Bridge and the Great Riverbank (Ryogokubashi Okawabata), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1856. https://www.artic.edu/artworks/34277
+- Utagawa Hiroshige, *Irises at Horikiri (Horikiri no hanashobu), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1857. https://www.artic.edu/artworks/34100
+- Utagawa Hiroshige, *Sudden Shower over Shin Ohashi Bridge and Atake (Ohashi Atake no yudachi), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1857. https://www.artic.edu/artworks/64447
+- Utagawa Hiroshige, *Fireworks at Ryōgoku  (Ryōgoku  hanabi), from the series One Hundred Famous Views of Edo (Meisho Edo hyakkei)*, 1858. https://www.artic.edu/artworks/26522
+- Utagawa Hiroshige, *Asakusa Rice Fields and Torinomachi Festival (Asakusa tanbo Torinomachi mode), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1857. https://www.artic.edu/artworks/13192
+- Utagawa Hiroshige, *Lumberyards at Fukagawa (Fukagawa kiba), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1856. https://www.artic.edu/artworks/34172
+- Utagawa Hiroshige, *Mannen Bridge, Fukagawa (Fukagawa Mannenbashi), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1857. https://www.artic.edu/artworks/34274
+- Utagawa Hiroshige, *Bikuni Bridge in Snow (Bikunibashi setchu), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1858. https://www.artic.edu/artworks/26601
+- Utagawa Hiroshige, *Fox Fires on New Year's Eve at the Changing Tree in Oji (Oji shozoku enoki omisoka no kitsunebi), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1857. https://www.artic.edu/artworks/13183
+- Utagawa Hiroshige, *Kinryuzan Temple at Asakusa (Asakusa Kinryuzan), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1856. https://www.artic.edu/artworks/34096
+- Utagawa Hiroshige, *Clear Weather After Snow at Nihon Bridge (Nihonbashi yukibare), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1856. https://www.artic.edu/artworks/13199
+- Utagawa Hiroshige, *Night View of Matsuchi Hill and the San’ya Canal (Matsuchiyama San’yabori yakei), from the series "One Hundred Famous Views of Edo (Meisho Edo hyakkei)"*, 1857. https://www.artic.edu/artworks/33999
+- Claude Monet, *Stacks of Wheat (End of Summer)*, 1890–91. https://www.artic.edu/artworks/64818
+- Claude Monet, *Stacks of Wheat (End of Day, Autumn)*, 1890–91. https://www.artic.edu/artworks/14624
+- Claude Monet, *Stacks of Wheat (Sunset, Snow Effect)*, 1890–91. https://www.artic.edu/artworks/81545
+- Claude Monet, *Stack of Wheat (Snow Effect, Overcast Day)*, 1890–91. https://www.artic.edu/artworks/16560
+- Claude Monet, *Stack of Wheat (Thaw, Sunset)*, 1890–91. https://www.artic.edu/artworks/100191
+- Claude Monet, *Houses of Parliament, London*, 1900–1. https://www.artic.edu/artworks/16584
+- Claude Monet, *Charing Cross Bridge, London*, 1901. https://www.artic.edu/artworks/16544
+- Claude Monet, *Waterloo Bridge, Gray Weather*, 1900. https://www.artic.edu/artworks/103139
+- Claude Monet, *Waterloo Bridge, Sunlight Effect*, 1903. https://www.artic.edu/artworks/20701
+- Claude Monet, *Étretat: The Beach and the Falaise d'Amont*, 1885. https://www.artic.edu/artworks/20535
+- Claude Monet, *Boats on the Beach at Étretat*, 1885. https://www.artic.edu/artworks/59927
+- Claude Monet, *The Departure of the Boats, Étretat*, 1885. https://www.artic.edu/artworks/81540
+- Claude Monet, *Water Lilies*, 1906. https://www.artic.edu/artworks/16568
+- Claude Monet, *Water Lily Pond*, 1900. https://www.artic.edu/artworks/87088
+- Claude Monet, *Cliff Walk at Pourville*, 1882. https://www.artic.edu/artworks/14620
+- Claude Monet, *Poppy Field (Giverny)*, 1890–91. https://www.artic.edu/artworks/4783
+- Winslow Homer, *Prout's Neck, Breakers*, 1883. https://www.artic.edu/artworks/16815
+- Winslow Homer, *Prout's Neck, Breaking Wave*, 1887. https://www.artic.edu/artworks/16818
+- Winslow Homer, *Prout's Neck, Evening*, c. 1894. https://www.artic.edu/artworks/16821
+- Winslow Homer, *Adirondacks Guide*, 1892. https://www.artic.edu/artworks/16772
+- Winslow Homer, *Campfire, Adirondacks*, c. 1892. https://www.artic.edu/artworks/16782
+- Winslow Homer, *The Lone Boat, North Woods Club, Adirondacks*, 1892. https://www.artic.edu/artworks/16797
+- Winslow Homer, *The End of the Day, Adirondacks*, 1890. https://www.artic.edu/artworks/16785
+- Winslow Homer, *The Watcher, Tynemouth*, 1882. https://www.artic.edu/artworks/16840
+- Winslow Homer, *Tynemouth Priory, England*, 1881. https://www.artic.edu/artworks/16837
+- Winslow Homer, *The Herring Net*, 1885. https://www.artic.edu/artworks/25865
+- Winslow Homer, *Fishing off Scarborough*, 1882. https://www.artic.edu/artworks/16788
+- Winslow Homer, *The Water Fan*, 1898/99. https://www.artic.edu/artworks/38666
+- Mary Cassatt, *In the Omnibus*, 1890–91. https://www.artic.edu/artworks/13534
+- Mary Cassatt, *The Letter*, 1890–91. https://www.artic.edu/artworks/13508
+- Mary Cassatt, *The Fitting*, 1890–91. https://www.artic.edu/artworks/13512
+- Mary Cassatt, *The Lamp*, 1890–91. https://www.artic.edu/artworks/13537
+- Mary Cassatt, *Afternoon Tea Party*, 1890–91. https://www.artic.edu/artworks/13520
+- Mary Cassatt, *Maternal Caress*, 1890–91. https://www.artic.edu/artworks/13531
+- Mary Cassatt, *The Bath*, 1890–91. https://www.artic.edu/artworks/13527
+- Mary Cassatt, *After the Bath*, 1890–91. https://www.artic.edu/artworks/13524
+- Mary Cassatt, *The Child's Bath*, 1893. https://www.artic.edu/artworks/111442
+- Mary Cassatt, *On a Balcony*, 1878–79. https://www.artic.edu/artworks/26650
+- Mary Cassatt, *Sleepy Nicolle*, c. 1900. https://www.artic.edu/artworks/28826
+- Mary Cassatt, *Susan in a Straw Bonnet*, c. 1883. https://www.artic.edu/artworks/68384

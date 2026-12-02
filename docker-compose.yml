@@ -1,0 +1,193 @@
+# The multi-service stack: each lane its own service, for spreading Fabled Curator
+# across hosts. docker-compose.single.yml is the one-box install path; README.md
+# covers both. Uses ${VAR:-default} throughout so
+# the stack boots with zero config — but those defaults are DEV defaults, and
+# two of them (DB_PASSWORD, SECRET_KEY) are published in this file. Copy
+# .env.example to .env and set them before running this anywhere real.
+#
+# To run Fabled Curator:
+#
+#     docker compose -f docker-compose.yml up -d
+#
+# The -f is load-bearing. Without it Compose auto-merges
+# docker-compose.override.yml, which replaces every image: with a local
+# build: and turns on DEBUG logging — the contributor path. Naming this file
+# explicitly skips the override and pulls the published :latest images.
+#
+# Fabled Curator has no authentication. Whatever can reach ${PORT} is an
+# administrator of your whole library. Do not publish this port beyond a
+# network you trust — see
+# "Before you expose it" in README.md.
+
+# Rolling-deploy safety (Swarm / `docker stack deploy`): update one task at a
+# time, START the new task before stopping the old (zero-downtime via the ingress
+# mesh), and if the new task doesn't reach a healthy state within `monitor`, roll
+# back to the previous image automatically. Health comes from the image's own
+# HEALTHCHECK, which asks the right question for each role; `monitor` is sized
+# above its 90s start period so a broken image that never goes healthy is
+# caught. No restart policy: Swarm's default restarts every exit.
+#
+# No healthchecks or health-gated `depends_on` in this file. A database
+# healthcheck turns a slow disk into a killed database, and the app does not
+# need one: it waits for Postgres and Redis itself before starting.
+#
+# Plain `docker compose up` ignores `deploy:` (it warns + skips), so the dev
+# override is unaffected. Referenced by each long-lived service below.
+x-deploy-policy: &deploy_policy
+  update_config:
+    order: start-first
+    failure_action: rollback
+    monitor: 120s
+  rollback_config:
+    order: start-first
+
+services:
+  redis:
+    image: redis:8-alpine
+    volumes:
+      - redis_data:/data
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${DB_USER:-fabledcurator}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-fabledcurator_dev}
+      POSTGRES_DB: ${DB_NAME:-fabledcurator}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Docker's default /dev/shm is 64MB; VACUUM (ANALYZE) + parallel queries
+      # allocate a POSIX dynamic-shared-memory segment in /dev/shm and fail with
+      # "could not resize shared memory segment ... No space left on device"
+      # (vacuum_analyze on import_task needed 67MB).
+      # NOTE: a `shm_size:` key is SILENTLY IGNORED under Docker Swarm
+      # (`docker stack deploy` — the prod deployment here), so size /dev/shm via
+      # a tmpfs mount instead — honored by both Swarm and plain Compose.
+      - type: tmpfs
+        target: /dev/shm
+        tmpfs:
+          size: 536870912  # 512 MB
+
+  web:
+    # :latest is the newest release. To stay on one release, put its version
+    # tag here instead (README.md, "Upgrading").
+    #
+    # `docker compose up -d` merges docker-compose.override.yml, which sets
+    # build: for all five app services, and a build: wins over image:. So a
+    # contributor builds from source and never pulls this tag; it is consulted
+    # only on `docker compose -f docker-compose.yml up -d`, the install path.
+    image: ghcr.io/fabled-sword/curator:latest
+    command: ["web"]
+    # Graceful shutdown: give the container time to drain in-flight work on a
+    # deploy (docker SIGTERMs, then SIGKILLs after this window — default is only
+    # 10s, far too short for real jobs). Hypercorn/Celery both warm-shut-down on
+    # SIGTERM; per-lane values sized to typical task length. Anything that still
+    # outruns the window is re-queued (task_reject_on_worker_lost) and re-driven
+    # by the 5-min recovery sweeps, so a kill never corrupts. web = short HTTP
+    # requests.
+    stop_grace_period: 30s
+    deploy: *deploy_policy
+    ports:
+      - "${PORT:-8080}:8080"
+    environment: &app_env
+      DB_USER: ${DB_USER:-fabledcurator}
+      DB_PASSWORD: ${DB_PASSWORD:-fabledcurator_dev}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${DB_NAME:-fabledcurator}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:-dev_secret_key_not_for_production_change_me}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      # media/ holds content/ (the library) and import/ (where new files
+      # arrive). One mount lets an import hard-link a file into the library
+      # instead of copying it; a downloader can mount the same folder. config/ holds thumbnails, backups, the credential key and ML
+      # models. Every service mounts both.
+      - ./media:/media
+      - ./config:/config
+    depends_on: [postgres, redis]
+
+  worker:
+    image: ghcr.io/fabled-sword/curator:latest
+    command: ["worker"]
+    # Drain in-flight import and thumbnail tasks before SIGKILL on deploy.
+    stop_grace_period: 90s
+    deploy: *deploy_policy
+    environment:
+      <<: *app_env
+      CELERY_QUEUES: default,import,thumbnail
+      # Names the celery node for the roster. A lane whose consumers are
+      # cancelled reports no queues, so the NODE is the only thing left that
+      # identifies it — see services/worker_lanes.lane_for_node.
+      CELERY_NODENAME: worker
+      CELERY_CONCURRENCY: "2"
+    # No /downloads mount — nothing in the app references it.
+    volumes:
+      - ./media:/media
+      - ./config:/config
+    depends_on: [postgres, redis]
+
+  scheduler:
+    image: ghcr.io/fabled-sword/curator:latest
+    command: ["scheduler"]
+    # Quick maintenance/scan lane + beat — short tasks, modest drain window.
+    stop_grace_period: 60s
+    deploy: *deploy_policy
+    environment:
+      <<: *app_env
+      CELERY_QUEUES: maintenance,scan
+      # Names the celery node for the roster. A lane whose consumers are
+      # cancelled reports no queues, so the NODE is the only thing left that
+      # identifies it — see services/worker_lanes.lane_for_node.
+      CELERY_NODENAME: scheduler
+    volumes:
+      - ./media:/media
+      - ./config:/config
+    depends_on: [postgres, redis]
+
+  # Dedicated lane for long one-shot maintenance (DB backups, library audits,
+  # admin maintenance). Kept off the scheduler's quick `maintenance` lane so a
+  # 30-min backup or a multi-chunk audit can never starve the 5-min recovery
+  # sweeps / vacuum. One slot — these are heavy.
+  maintenance-long:
+    image: ghcr.io/fabled-sword/curator:latest
+    command: ["worker"]
+    # Longest lane (DB backups, library audits, translation backfill) — give it
+    # the most room to finish a chunk gracefully. Chunked + idempotent, so a job
+    # that still outruns this resumes cleanly next run rather than corrupting.
+    stop_grace_period: 180s
+    deploy: *deploy_policy
+    environment:
+      <<: *app_env
+      CELERY_QUEUES: maintenance_long
+      # Names the celery node for the roster. A lane whose consumers are
+      # cancelled reports no queues, so the NODE is the only thing left that
+      # identifies it — see services/worker_lanes.lane_for_node.
+      CELERY_NODENAME: maintenance_long
+      CELERY_CONCURRENCY: "1"
+    # Backups write to /config/backups; audits and the admin tasks
+    # (re-extract/cascade-delete/normalize) work on the library.
+    volumes:
+      - ./media:/media
+      - ./config:/config
+    depends_on: [postgres, redis]
+
+  ml-worker:
+    image: ghcr.io/fabled-sword/curator:latest
+    command: ["ml-worker"]
+    # A single GPU inference pass can run tens of seconds — let it finish.
+    stop_grace_period: 120s
+    deploy: *deploy_policy
+    environment:
+      <<: *app_env
+      # See the worker service — the node name is what identifies a lane
+      # whose consumers are cancelled.
+      CELERY_NODENAME: ml
+    volumes:
+      - ./media:/media
+      - ./config:/config
+    depends_on: [postgres, redis]
+
+volumes:
+  redis_data:
+  postgres_data:

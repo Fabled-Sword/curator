@@ -1,0 +1,12 @@
+-r requirements.txt
+
+# The test runner, for the unit and integration lanes and for local runs:
+#
+#     pip install -r requirements-test.txt
+#
+# Floors only. pytest 9.2 undoes a monkeypatch.setattr on an attribute served
+# by __getattr__ with delattr, which Celery's conf refuses; tests set Celery
+# config through the `celery_conf` fixture in tests/conftest.py instead.
+pytest>=9.2
+# asyncio_mode = "auto" in pyproject.toml is written against the 1.x API.
+pytest-asyncio>=1.0

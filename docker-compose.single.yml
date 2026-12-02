@@ -1,0 +1,95 @@
+# Fabled Curator in three containers — the install path.
+#
+#     docker compose -f docker-compose.single.yml up -d
+#
+# Fabled Curator runs web and every worker lane inside
+# ONE container, with Postgres and Redis beside it. How much work each lane
+# does is then a control on its row in the web UI (Settings -> Status),
+# live, with no compose edit and no restart.
+#
+# THE MULTI-SERVICE STACK IS NOT REPLACED. `docker-compose.yml` still runs the
+# five app services separately and is the right shape for a Swarm deployment
+# spread across hosts, where per-service rolling rollback and placement
+# constraints matter. This file is the adopter path: one box, one command.
+#
+# What consolidating costs, stated here rather than discovered later:
+#   - Everything shares one host, so there is no spreading work across nodes.
+#   - Rollback is all-or-nothing; there is no rolling back `web` alone.
+#   - One stop timeout for the whole container, sized to the slowest lane.
+#
+# NOT a cost, recorded so it is not rediscovered and raised again: the
+# multi-service stack could mount the library read-only on ml-worker and one
+# container cannot mount one path two ways. That is a non-issue: it
+# is the same codebase either way.
+#
+# Fabled Curator has no authentication. Whatever can reach ${PORT} is an
+# administrator of your whole library. Do not publish this port beyond a
+# network you trust — see "Before you expose it" in README.md.
+
+services:
+  redis:
+    image: redis:8-alpine
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${DB_USER:-curator}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_NAME:-curator}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # pgvector index builds and the gallery's TABLESAMPLE reads both want more
+    # shared memory than docker's 64MB default.
+    shm_size: 512m
+    restart: unless-stopped
+
+  fabledcurator:
+    image: ghcr.io/fabled-sword/curator:latest
+    # No `command:`. Everything — hypercorn plus one celery process per lane
+    # under supervisord — is what the image does by default, and supervisord's
+    # config is generated from the application's own lane table so the two
+    # cannot disagree. `command: ["all"]` still works and means the same thing.
+    # Sized to the SLOWEST lane, not the average. maintenance_long runs DB
+    # backups, library audits and translation backfill, and gets 180s to
+    # finish a chunk; the lanes stop in parallel, so this covers the max
+    # rather than their sum. Below this, a routine restart becomes a SIGKILL
+    # mid-backup — which is recoverable (the work is chunked and idempotent)
+    # but wastes however long it had run.
+    stop_grace_period: 200s
+    # No healthcheck here either. The image declares one that reads the role
+    # it is running, and for this one that means BOTH halves: hypercorn
+    # answers AND every lane is answering the broker. A web-only check would
+    # report a healthy container while every lane inside it had crashed —
+    # the failure mode consolidation creates, since docker can no longer see
+    # the lanes as separate services.
+    environment:
+      DB_USER: ${DB_USER:-curator}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${DB_NAME:-curator}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:-change-me-before-you-expose-this}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      # media/ holds content/ (the library) and import/ (where new files
+      # arrive). One mount lets an import hard-link a file into
+      # the library instead of copying it. config/ holds thumbnails, backups,
+      # the credential key and ML models.
+      - ${MEDIA_DIR:-./media}:/media
+      - ${CONFIG_DIR:-./config}:/config
+    # Start order only. The app waits for Postgres and Redis itself before it
+    # migrates, so no healthcheck gates it (and none can kill a database that
+    # is merely slow).
+    depends_on: [postgres, redis]
+    restart: unless-stopped
+
+volumes:
+  redis_data:
+  postgres_data:

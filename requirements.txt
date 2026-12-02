@@ -1,0 +1,50 @@
+# Web
+quart>=0.20,<0.21
+hypercorn>=0.18,<0.19
+
+# DB
+sqlalchemy[asyncio]>=2.0,<2.1
+asyncpg>=0.31,<0.32
+psycopg[binary]>=3.3,<3.4
+alembic>=1.18,<1.19
+pgvector>=0.5,<0.6
+
+# Task queue
+celery>=5.6,<5.7
+# Uncapped. 8.0 only changed type hints. kombu's `redis` extra
+# still says <6.5, but celery is installed without that extra, so it never applies.
+redis>=8.1
+
+# Encrypts the off-site backup destination's stored keys (credential_crypto).
+cryptography>=49,<50
+
+# Image handling
+pillow>=12,<13
+imagehash>=4.3,<4.4
+
+# Utilities
+# HTTP client for the Interpreter translation service (interpreter_client).
+requests>=2.32
+python-dotenv>=1.2,<2.0
+structlog>=26.1,<26.2
+
+# HTML sanitization for post descriptions from sidecars
+nh3>=0.3,<0.4
+
+# Archive extraction (import of zips and other archives)
+rarfile>=4.2,<5
+py7zr>=1,<2
+# AES for zips encrypted with WinZip AES, which zipfile can't decrypt and the
+# image's unar fails on. py7zr already depends on it.
+pycryptodomex>=3.20,<4
+
+# Process supervisor for the single-container layout.
+# `entrypoint.sh all` generates its config from the lane table and execs it as
+# PID 1, running hypercorn plus one celery process per lane in one container.
+# Unused by the multi-service compose path, where docker supervises instead.
+#
+# Chosen over s6-overlay because it is a pip install on an image that is
+# already Python, and gives per-program stop timeouts plus stopasgroup —
+# celery's prefork pool forks children, and a TERM that reaches only the
+# parent leaves them orphaned holding tasks.
+supervisor>=4.2,<5

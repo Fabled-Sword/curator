@@ -1,0 +1,77 @@
+# A throwaway Fabled Curator for the README screenshots. See README.md here.
+#
+#     DEMO_DIR=/abs/path/to/demo docker compose -p curator-demo \
+#         -f tools/demo-library/compose.yml up -d
+#     DEMO_DIR=... docker compose -p curator-demo \
+#         -f tools/demo-library/compose.yml run --rm shoot
+#     docker compose -p curator-demo -f tools/demo-library/compose.yml down -v
+#
+# Everything sits on one internal network: nothing reaches the internet and
+# no port is published on the host, so the demo can't collide with anything
+# else running there. The `shoot` container reaches Curator by service name.
+
+services:
+  redis:
+    image: redis:8-alpine
+    networks: [demo]
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: curator
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: curator
+    shm_size: 512m
+    networks: [demo]
+
+  curator:
+    image: ${CURATOR_IMAGE:-ghcr.io/fabled-sword/curator:latest}
+    environment:
+      DB_USER: curator
+      DB_PASSWORD: demo
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: curator
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      SECRET_KEY: demo-only-not-a-secret
+    volumes:
+      # make_demo_library.py's output: import/ is what Curator imports, and
+      # it files the library into content/ beside it.
+      - ${DEMO_DIR:?set DEMO_DIR to make_demo_library.py's output folder}:/media
+      - config:/config
+    depends_on: [postgres, redis]
+    networks: [demo]
+
+  # The Playwright image carries the browsers but not the Python package.
+  # This one-off fetches the package into a volume, and is the only container
+  # here that reaches the internet; `shoot` then runs with the network shut.
+  deps:
+    image: mcr.microsoft.com/playwright/python:v1.49.1-noble
+    profiles: [shoot]
+    command: pip install --quiet --target /pw playwright==1.49.1
+    volumes:
+      - pw:/pw
+
+  shoot:
+    image: mcr.microsoft.com/playwright/python:v1.49.1-noble
+    profiles: [shoot]
+    working_dir: /tools
+    environment:
+      PYTHONPATH: /pw
+    command: >
+      sh -c "python seed_demo.py http://curator:8080 /demo/tags.json &&
+             python capture_screenshots.py http://curator:8080 /demo/shots"
+    volumes:
+      - .:/tools:ro
+      - ${DEMO_DIR}:/demo
+      - pw:/pw:ro
+    networks: [demo]
+
+volumes:
+  config:
+  pw:
+
+networks:
+  demo:
+    internal: true
