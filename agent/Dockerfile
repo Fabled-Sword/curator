@@ -31,8 +31,26 @@ WORKDIR /app
 # torch alone is what let the next step swap it out: ultralytics needs
 # torchvision, PyPI's torchvision pins its own torch, and pip replaced ours to
 # match. With both present, requirements.txt finds them satisfied.
-RUN pip3 install --no-cache-dir --index-url https://download.pytorch.org/whl/cu130 \
-        torch torchvision
+#
+# Installed as four layers, not one. torch with its CUDA libraries is ~3 GB
+# compressed, and a single layer that size has to upload in one piece: pushed
+# from a home connection it runs past half an hour, and registries cut it off.
+# The first step only resolves the set (`--dry-run --report`) and sorts the
+# exact wheel URLs into groups: cuDNN, cuBLAS, the other nvidia-* libraries, and
+# torch, torchvision and the rest. Each group then installs with --no-deps from
+# those URLs, so the four layers together hold exactly what one install would.
+RUN pip3 install --no-cache-dir --quiet --dry-run --ignore-installed \
+        --report /tmp/torch.json \
+        --index-url https://download.pytorch.org/whl/cu130 torch torchvision \
+    && python3 -c "import json; [open('/tmp/torch-' + g + '.txt', 'a').write(i['download_info']['url'] + '\n') for i in json.load(open('/tmp/torch.json'))['install'] for n in [i['metadata']['name'].lower().replace('_', '-')] for g in ['cudnn' if n.startswith('nvidia-cudnn') else 'cublas' if n.startswith('nvidia-cublas') else 'nvidia' if n.startswith('nvidia-') else 'torch']]" \
+    && touch /tmp/torch-cudnn.txt /tmp/torch-cublas.txt /tmp/torch-nvidia.txt /tmp/torch-torch.txt \
+    && wc -l /tmp/torch-*.txt
+RUN [ ! -s /tmp/torch-cudnn.txt ] || pip3 install --no-cache-dir --no-deps -r /tmp/torch-cudnn.txt
+RUN [ ! -s /tmp/torch-cublas.txt ] || pip3 install --no-cache-dir --no-deps -r /tmp/torch-cublas.txt
+RUN [ ! -s /tmp/torch-nvidia.txt ] || pip3 install --no-cache-dir --no-deps -r /tmp/torch-nvidia.txt
+RUN pip3 install --no-cache-dir --no-deps -r /tmp/torch-torch.txt \
+    && rm /tmp/torch.json /tmp/torch-*.txt \
+    && python3 -c "import torch, torchvision"
 COPY requirements.txt .
 RUN pip3 install --no-cache-dir -r requirements.txt
 COPY fc_agent ./fc_agent
