@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..extensions import get_session
 from ..locations import CONTENT_ROOT
-from ..models import AppSetting, GpuJob, ImageRecord, MLSettings
+from ..models import AppSetting, GpuJob, ImageRecord, ImportSettings, MLSettings
 from ..services.gallery_service import WITHOUT_EMBEDDING, image_url, thumbnail_url
 from ..services.ml.gpu_jobs import FAMILIES, OPT_IN_TASKS, GpuJobService, error_dedupe_statements
 from ..services.ml.gpu_triage import classify_reason, recover_defective_image
@@ -28,8 +28,18 @@ from ..services.ml.name_guesses import (
     figures_for,
     replace_guesses,
 )
+from ..services.ml.picture_text import (
+    PPOCR,
+    READER_OF_TASK,
+    READERS,
+    TEXT_JA_TASK,
+    boxes_for,
+    store_text,
+    text_progress,
+)
 from ..services.ml.regions import RegionService
 from ..services.service_roster import touch_service
+from ..services.variant_fold import translation_needs_now
 
 gpu_bp = Blueprint("gpu", __name__, url_prefix="/api/gpu")
 
@@ -273,6 +283,38 @@ def _accel_detail(body: dict) -> dict:
         accel[str(name)[:16]] = clean
     return {"accel": accel} if accel else {}
 
+
+def _vram_detail(body: dict) -> dict:
+    """The agent's VRAM guard, kept on its roster row so the System view can
+    say the agent paused to give the GPU back to its computer's own apps.
+
+    Reduced to a bool, two numbers, a short reason and the job families the
+    agent skips on this card (with why): written on every lease
+    and heartbeat, by a client the server does not control. An agent that
+    sends nothing (an older build, or a guard that has not looked yet) has no
+    `vram`."""
+    raw = body.get("vram")
+    if not isinstance(raw, dict):
+        return {}
+
+    def number(key):
+        value = raw.get(key)
+        return round(value) if isinstance(value, int | float) else None
+
+    clean = {
+        "paused": raw.get("paused") is True,
+        "free_mb": number("free_mb"),
+        "reserve_mb": number("reserve_mb"),
+    }
+    if raw.get("reason"):
+        clean["reason"] = str(raw["reason"])[:240]
+    skipped = raw.get("skipped")
+    if isinstance(skipped, dict) and skipped:
+        clean["skipped"] = {
+            str(family)[:16]: str(why)[:240] for family, why in list(skipped.items())[:4]
+        }
+    return {"vram": clean}
+
 @gpu_bp.route("/jobs/lease", methods=["POST"])
 async def lease():
     body = await request.get_json(silent=True) or {}
@@ -304,7 +346,7 @@ async def lease():
             display_name="GPU agent" if agent_id == "agent" else f"GPU agent ({agent_id})",
             details={
                 "agent_id": agent_id, "last_call": "lease", "leased": len(jobs),
-                **_accel_detail(body),
+                **_accel_detail(body), **_vram_detail(body),
             },
         )
         ml = await MLSettings.load(session)
@@ -326,6 +368,11 @@ async def lease():
         # A heads job embeds each head box the region pass found.
         heads = await heads_for(
             session, [j.image_record_id for j in jobs if j.task == HEADS_TASK],
+        )
+        # A Japanese re-read reads the lines PP-OCRv5 found, so it carries
+        # their boxes.
+        boxes = await boxes_for(
+            session, [j.image_record_id for j in jobs if j.task == TEXT_JA_TASK],
         )
         await session.commit()
         # Crop-proposer config, announced FROM THE SETTING like embed_model_name:
@@ -369,6 +416,8 @@ async def lease():
                 }
             elif j.task == HEADS_TASK:
                 extra = {"heads": heads.get(j.image_record_id, [])}
+            elif j.task == TEXT_JA_TASK:
+                extra = {"boxes": boxes.get(j.image_record_id, [])}
             out.append({
                 **extra,
                 "job_id": j.id,
@@ -407,7 +456,7 @@ async def heartbeat():
             display_name="GPU agent" if agent_id == "agent" else f"GPU agent ({agent_id})",
             details={
                 "agent_id": agent_id, "last_call": "heartbeat", "extended": n,
-                **_accel_detail(body),
+                **_accel_detail(body), **_vram_detail(body),
             },
         )
         await session.commit()
@@ -511,6 +560,67 @@ async def names_enqueue():
 
     r = enqueue_name_guesses.delay(scope)
     return jsonify({"celery_task_id": r.id, "scope": scope}), 202
+
+
+@gpu_bp.route("/jobs/submit_text", methods=["POST"])
+async def submit_text():
+    """Store a 'text' or 'text_ja' job's lines and close it. Body: {agent_id,
+    job_id, reader?, model, seconds?, lines:[{text, score?, box:[[x,y] x4]}]},
+    with each box corner as fractions of the picture's width and height. The
+    reader must be the job's own: 'ppocr' for 'text', 'manga-ocr' for
+    'text_ja'. The reader's earlier text for the picture is replaced; an empty
+    list records that it found no words."""
+    body = await request.get_json(silent=True) or {}
+    agent_id = str(body.get("agent_id") or "agent")
+    job_id = body.get("job_id")
+    lines = body.get("lines")
+    model = str(body.get("model") or "").strip()
+    reader = str(body.get("reader") or PPOCR)
+    if job_id is None or not isinstance(lines, list) or not model:
+        return jsonify({"error": "job_id, model and lines required"}), 400
+    if reader not in READERS:
+        return jsonify({"error": f"reader must be one of {', '.join(READERS)}"}), 400
+    async with get_session() as session:
+        if not await _agent_authed(session):
+            return jsonify({"error": "unauthorized"}), 401
+        job = await session.get(GpuJob, int(job_id))
+        if job is None or job.status != "leased" or job.lease_token != agent_id:
+            return jsonify({"error": "lease_invalid"}), 409
+        if READER_OF_TASK.get(job.task) != reader:
+            return jsonify({"error": f"a {job.task} job is not read by {reader}"}), 400
+        stored = await store_text(
+            session, job.image_record_id, reader, model, lines, body.get("seconds"),
+        )
+        await GpuJobService(session).complete(agent_id, int(job_id))
+        await session.commit()
+    return jsonify({"ok": True, "stored": stored})
+
+
+@gpu_bp.route("/text/status", methods=["GET"])
+async def text_status():
+    """Progress of reading the text in pictures: the text jobs by status, how
+    many pictures have been read (and how many of those had words), the
+    languages Interpreter has named, whether Interpreter is set up to name
+    them (translation on, with an address), and Interpreter's own reading of
+    the pictures (read, not read, waiting)."""
+    async with get_session() as session:
+        progress = await text_progress(session)
+        cfg = await ImportSettings.load(session)
+    progress["interpreter"] = bool(
+        cfg.translation_enabled and cfg.interpreter_base_url.strip()
+    )
+    # Reading pictures with the translation service needs only its address.
+    progress["interpreter_address"] = bool(cfg.interpreter_base_url.strip())
+    return jsonify(progress)
+
+
+@gpu_bp.route("/text/translation_needs", methods=["GET"])
+async def text_translation_needs():
+    """How many read pages would need a translation for you to read them: no
+    copy of the page is in a preferred language. Response: {needed,
+    needed_by_language: [{language, pages}], covered, unsure, preferred}."""
+    async with get_session() as session:
+        return jsonify(await translation_needs_now(session))
 
 
 @gpu_bp.route("/jobs/submit_heads", methods=["POST"])

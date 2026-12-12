@@ -1,8 +1,8 @@
 <template>
   <MaintenanceTile
     icon="mdi-translate"
-    title="Post translation (Interpreter)"
-    blurb="Translate non-English post titles + descriptions to English via your self-hosted Interpreter service, so archived posts read naturally."
+    title="Post translation"
+    blurb="Translate non-English post titles and descriptions with a translation service on your network, so archived posts read naturally."
   >
     <div class="d-flex align-center mb-3" style="gap: 10px;">
       <span class="fc-section-h">Enabled</span>
@@ -12,14 +12,16 @@
       />
     </div>
     <p class="fc-muted text-body-2 mb-3">
-      Point this at your Interpreter service. It stays off until a URL is set, and
-      only translates posts whose text isn't already in the target language — the
-      English is shown by default on post cards, with a toggle back to the original.
+      Works with a self-hosted LibreTranslate server (run without an API key), or
+      any service that speaks its API, at the root or under <code>/v1</code>. It
+      stays off until a URL is set, and only translates posts whose text isn't
+      already in the target language. Post cards show the translation, with a
+      toggle back to the original.
     </p>
 
     <v-text-field
-      v-model="baseUrl" label="Interpreter base URL"
-      placeholder="http://interpreter.your-domain/" density="compact"
+      v-model="baseUrl" label="Translation service URL"
+      placeholder="http://translate.example.lan/" density="compact"
       hide-details class="mb-3" :disabled="busy" @change="onSave"
     />
     <v-text-field
@@ -28,7 +30,7 @@
       @change="onSave"
     />
 
-    <!-- Acceptance floor: latin-script translations below this Interpreter
+    <!-- Acceptance floor: latin-script translations below this detection
          confidence are kept as the original. Per-post overrides handle exceptions. -->
     <v-text-field
       v-model.number="minConfidence" label="Acceptance confidence"
@@ -37,7 +39,7 @@
       @change="onSaveConfidence"
     />
     <div class="fc-muted text-caption mb-3">
-      Latin-script titles Interpreter is less than this sure about (0–1) are kept
+      Latin-script titles the service is less than this sure about (0–1) are kept
       as the original; CJK is always translated. Default 0.90 — raise it to reject
       more mis-detections, lower it to translate more. Per-post controls in the
       posts feed override this either way.
@@ -84,10 +86,10 @@
       class="text-caption text-error mt-1 mb-0"
     >
       Last translation run ended with “{{ status.last_run.status }}”. It resumes on
-      the next sweep; check the Interpreter connection if it persists.
+      the next sweep; check the translation service if it persists.
     </p>
     <p class="fc-muted text-caption mt-2 mb-0">
-      Use <strong>Re-translate all</strong> after switching the Interpreter model —
+      Use <strong>Re-translate all</strong> after switching the service's model —
       it clears every stored translation and re-runs it through the new model
       (unchanged text is served from cache, so it's cheap). To refresh just one
       artist, use the Re-translate button on that artist's page.
@@ -95,14 +97,14 @@
 
     <v-divider class="my-3" />
 
-    <!-- Diagnostic probe: paste text → what Interpreter DETECTS
+    <!-- Diagnostic probe: paste text → what the service DETECTS
          (language + confidence) and returns, without saving. Used to see why a
          short/abbreviation-heavy English title gets mis-detected, and to pick a
          detection-confidence / min-length guard from real numbers. -->
     <div class="mb-1">
       <span class="fc-section-h">Test translation</span>
       <p class="fc-muted text-caption mt-1 mb-2">
-        Paste a title or snippet to see what Interpreter detects and returns —
+        Paste a title or snippet to see what the service detects and returns —
         handy for checking why a short string is mis-detected. Nothing is saved.
       </p>
     </div>
@@ -160,7 +162,7 @@
         <v-card-title>Re-translate everything?</v-card-title>
         <v-card-text class="text-body-2">
           This clears the stored translation for <strong>every</strong> post and
-          re-runs them through your current Interpreter model. Text that hasn't
+          re-runs them through the service's current model. Text that hasn't
           changed comes back from the cache instantly; anything the new model
           translates differently is refreshed. It runs in the background until
           done.
@@ -205,8 +207,8 @@ const probeText = ref('')
 const probing = ref(false)
 const probeResult = ref(null)
 
-// Confidence scale is Interpreter-defined (0–100 or 0–1) — show it as-is, just
-// trimmed to 2 decimals, so the operator reads the true number.
+// The client reports confidence on a 0–1 scale whatever the service uses;
+// trimmed to 2 decimals.
 function fmtConf (c) {
   return c == null ? '' : Math.round(c * 100) / 100
 }
@@ -219,7 +221,7 @@ const statusText = computed(() => {
   if (!enabled.value) return 'Off'
   if (!baseUrl.value) return 'No base URL set'
   if (status.value == null) return 'Checking…'
-  return status.value.healthy ? 'Interpreter reachable' : 'Interpreter unreachable'
+  return status.value.healthy ? 'Service reachable' : 'Service unreachable'
 })
 
 let pollTimer = null

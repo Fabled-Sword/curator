@@ -39,7 +39,7 @@ _MAX_VALUE = 2000
 _KEYS = frozenset({
     "tag_id", "tag_or", "tag_not", "artist_id", "media", "sort", "platform",
     "untagged", "no_artist", "include_hidden", "date_from", "date_to",
-    "similar_to", "describe", "collection_id",
+    "similar_to", "describe", "collection_id", "words",
 })
 # Ranked modes return the closest pictures, not a set with a size, so a saved
 # search in one of them has no count.

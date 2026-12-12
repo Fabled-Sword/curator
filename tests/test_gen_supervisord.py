@@ -35,6 +35,8 @@ def test_it_is_valid_ini_with_a_supervisord_section():
     # PID 1 in a container: daemonising would exit immediately and take the
     # container with it.
     assert cp.get("supervisord", "nodaemon") == "true"
+    # The app runs as PUID, which cannot write the working directory (/app).
+    assert cp.get("supervisord", "pidfile").startswith("/tmp/")
 
 
 def test_every_lane_gets_a_program():

@@ -7,27 +7,9 @@ from PIL import Image
 
 from backend.app.models import ImageRecord
 from backend.app.tasks.maintenance import verify_integrity
+from tests.doubles import bound_session_factory as _sf
 
 pytestmark = pytest.mark.integration
-
-
-class _Ctx:
-    def __init__(self, s):
-        self.s = s
-
-    def __enter__(self):
-        return self.s
-
-    def __exit__(self, *a):
-        return False
-
-
-def _sf(db_sync):
-    class _SM:
-        def __call__(self):
-            return _Ctx(db_sync)
-
-    return _SM()
 
 
 def _good_jpeg(path):

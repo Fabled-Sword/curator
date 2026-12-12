@@ -987,7 +987,7 @@ class ConfirmTokenMismatch(Exception):
     """Operator-supplied confirm token did not match server-recomputed token."""
 
 
-_VALID_RULES = ("transparency", "single_color")
+AUDIT_RULES = ("transparency", "single_color", "smaller_copies")
 
 
 _AUDIT_GUARD_THRESHOLD_MINUTES = 135  # matches LIBRARY_AUDIT_STALL_THRESHOLD_MINUTES
@@ -1008,13 +1008,16 @@ def start_audit_run(
     row as stale and let the sweep clean it up — the new run still
     gets to start.
     """
-    if rule not in _VALID_RULES:
-        raise ValueError(f"unknown rule {rule!r}; expected one of {_VALID_RULES}")
+    if rule not in AUDIT_RULES:
+        raise ValueError(f"unknown rule {rule!r}; expected one of {AUDIT_RULES}")
     cutoff = datetime.now(UTC) - timedelta(minutes=_AUDIT_GUARD_THRESHOLD_MINUTES)
     existing = session.execute(
         select(LibraryAuditRun.id)
-        .where(LibraryAuditRun.status == "running")
-        .where(LibraryAuditRun.started_at >= cutoff)
+        .where(LibraryAuditRun.status.in_(("running", "applying")))
+        # From its last progress: a chunked scan or apply runs for hours.
+        .where(func.coalesce(LibraryAuditRun.last_progress_at, LibraryAuditRun.started_at)
+               >= cutoff)
+        .limit(1)
     ).scalar_one_or_none()
     if existing is not None:
         raise AuditAlreadyRunning(existing)
@@ -1029,10 +1032,15 @@ def start_audit_run(
     session.add(audit)
     session.flush()
     audit_id = audit.id
-    # Dispatch after flush so audit_id is populated; commit happens in
-    # the API handler so the audit row + dispatch are visible together.
-    from ..tasks.library_audit import scan_library_for_rule
-    scan_library_for_rule.delay(audit_id)
+    # Committed before the scan is queued: a scan that starts before the row
+    # is visible finds no run and stops, leaving it 'running' until the
+    # stall sweep.
+    session.commit()
+    from ..tasks.library_audit import scan_library_for_rule, scan_smaller_copies
+    if rule == "smaller_copies":
+        scan_smaller_copies.delay(audit_id)
+    else:
+        scan_library_for_rule.delay(audit_id)
     return audit_id
 
 
@@ -1041,7 +1049,9 @@ def apply_audit_run(
 ) -> int:
     """Delete all images in audit_run.matched_ids after confirming token.
     Marks audit status='applied'. Routes through delete_images so files
-    + cascading FK rows are handled uniformly."""
+    + cascading FK rows are handled uniformly. A `smaller_copies` run is
+    handed to a background task instead (status 'applying') and 0 returned:
+    its count lands in params["result"] when the task finishes."""
     audit = session.execute(
         select(LibraryAuditRun).where(LibraryAuditRun.id == audit_id)
     ).scalar_one_or_none()
@@ -1056,9 +1066,22 @@ def apply_audit_run(
     expected = f"delete-audit-{audit_id}"
     if confirm_token != expected:
         raise ConfirmTokenMismatch(expected)
-    ids = list(audit.matched_ids or [])
+    if audit.rule == "smaller_copies":
+        # Each smaller copy is merged into its keeper before it is deleted, one
+        # pair at a time, in the background: the run reads 'applying' until
+        # the task marks it 'applied'. Committed before the task is queued,
+        # since the task does nothing for a run it does not see applying.
+        from ..tasks.library_audit import apply_smaller_copies
+        session.execute(
+            update(LibraryAuditRun)
+            .where(LibraryAuditRun.id == audit_id)
+            .values(status="applying", resume_after_id=0, last_progress_at=datetime.now(UTC))
+        )
+        session.commit()
+        apply_smaller_copies.delay(audit_id)
+        return 0
     deleted = 0
-    if ids:
+    if ids := list(audit.matched_ids or []):
         result = delete_images(session, image_ids=ids, content_root=content_root)
         deleted = result["images_deleted"]
     session.execute(

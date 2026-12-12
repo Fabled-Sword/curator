@@ -8,6 +8,7 @@ from sqlalchemy import select
 from backend.app.models import GpuJob, ImageRegion
 from backend.app.services.ml.gpu_jobs import GpuJobService
 from backend.app.services.ml.head_crops import enqueue_statement
+from tests.factories import agent_headers as _agent
 from tests.factories import make_image_async as _img
 
 pytestmark = pytest.mark.integration
@@ -24,11 +25,6 @@ async def _region(db, image_id: int, kind: str, detector: str | None,
     db.add(reg)
     await db.flush()
     return reg.id
-
-
-async def _agent(client) -> dict:
-    token = (await (await client.post("/api/gpu/token/rotate")).get_json())["token"]
-    return {"Authorization": f"Bearer {token}"}
 
 
 async def _lease(client, hdr, tasks, n: int = 8) -> list[dict]:

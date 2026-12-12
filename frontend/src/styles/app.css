@@ -59,6 +59,30 @@
 .fc-good { color: rgb(var(--v-theme-success)); }
 .fc-weak { color: rgb(var(--v-theme-error)); }
 
+/* A row of big numbers with small captions on a Settings card (heads trained,
+   pictures read, …): fc-stats wraps the row, each fc-stat holds an fc-stat__n
+   number over an fc-stat__l caption. */
+.fc-stats { display: flex; flex-wrap: wrap; gap: 28px; }
+.fc-stat__n {
+  font-size: 22px; font-weight: 700; line-height: 1.1;
+  color: rgb(var(--v-theme-on-surface));
+  font-family: 'JetBrains Mono', monospace;
+}
+.fc-stat__l {
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
+  color: rgb(var(--v-theme-on-surface-variant));
+}
+
+/* Small rounded labels in a wrapping row, with an optional bold count inside
+   (the concepts a sweep tagged, the languages pictures were read in). */
+.fc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.fc-chip {
+  font-size: 12px; padding: 2px 8px; border-radius: 999px;
+  background: rgb(var(--v-theme-surface-light));
+  color: rgb(var(--v-theme-on-surface-variant));
+}
+.fc-chip strong { color: rgb(var(--v-theme-on-surface)); }
+
 /* Vuetify 4 dropped its global CSS reset (normalisation moved into each
    component). FC's layouts assumed the reset zeroed margins on text elements, so
    restore just that — the "minimal reset" from the v4 upgrade guide — inside

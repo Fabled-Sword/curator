@@ -2,8 +2,9 @@
 posted earlier, in another post: a high-resolution pack, a repost, a fixed
 upload.
 
-The stacked gallery shows the earlier copy (the lead) and folds the variant
-under it, so a repost doesn't fill a second tile. Nothing is merged or
+The stacked gallery shows one copy (the lead: the one in the operator's
+preferred language, else the earliest) and folds the others under it, so a
+repost or a translation doesn't fill a second tile. Nothing is merged or
 deleted: with stacking off every picture shows as before. The variant fold
 rebuilds these rows from the perceptual hashes; a picture with no earlier
 copy has no row.

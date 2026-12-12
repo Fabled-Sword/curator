@@ -126,11 +126,22 @@ def canonical_subdir(subdir: str, artist_slug: str | None) -> str:
 def hash_suffixed_name(stem: str, sha256_hex: str, ext: str) -> str:
     """Builds 'stem__<first10ofhash><ext>'.
 
+    A stem that already ends with this file's own suffix keeps it as it is: a
+    file named by a library (this one or an earlier one) and imported again
+    gets the same name, not the suffix twice. A stem ending with a different
+    file's suffix still gets this file's, since that name no longer matches
+    the bytes.
+
     Examples:
         hash_suffixed_name("photo", "abcdef1234567890...", ".png")
             -> "photo__abcdef1234.png"
+        hash_suffixed_name("photo__abcdef1234", "abcdef1234567890...", ".png")
+            -> "photo__abcdef1234.png"
     """
-    return f"{stem}__{sha256_hex[:10]}{ext}"
+    suffix = f"__{sha256_hex[:10]}"
+    if stem.endswith(suffix):
+        return f"{stem}{ext}"
+    return f"{stem}{suffix}{ext}"
 
 
 def derive_top_level_artist(source_path: Path, import_root: Path) -> str | None:

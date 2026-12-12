@@ -11,6 +11,7 @@ from backend.app.models import GpuJob, ImageRegion, NameGuess, Tag, TagKind
 from backend.app.models.tag import image_tag
 from backend.app.services.ml.gpu_jobs import GpuJobService
 from backend.app.services.ml.name_guesses import NAME_MODELS, enqueue_statement
+from tests.factories import agent_headers as _agent
 from tests.factories import make_image_async as _img
 
 pytestmark = pytest.mark.integration
@@ -34,11 +35,6 @@ async def _character(db, image_id: int, name: str, source: str = "manual") -> No
     await db.execute(image_tag.insert().values(
         image_record_id=image_id, tag_id=tag.id, source=source,
     ))
-
-
-async def _agent(client) -> dict:
-    token = (await (await client.post("/api/gpu/token/rotate")).get_json())["token"]
-    return {"Authorization": f"Bearer {token}"}
 
 
 async def _lease(client, hdr, n: int = 8) -> list[dict]:

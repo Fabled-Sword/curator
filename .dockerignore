@@ -1,0 +1,6 @@
+# Kept out of the web image's build context (the repository root). The
+# Dockerfile copies only what it names, so this keeps large or private local
+# files from being sent to the builder at all.
+
+# Local working files, never committed (see .gitignore).
+/local/

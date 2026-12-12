@@ -8,7 +8,7 @@ a base URL is set, and the service is healthy.
 
 Curator does NO language detection of its own: each field's translation is
 accepted or rejected purely on Interpreter's reported engine + detected language
-+ confidence (see ``_accept``) — a short English title Interpreter mis-labels as
++ confidence (see ``interpreter_client.accepts_detection``) — a short English title Interpreter mis-labels as
 a European language scores below the latin-script floor and is kept as-is.
 
 Two entry points:
@@ -21,16 +21,41 @@ Two entry points:
   untranslated selection re-runs them, then chases the tail until drained
   (run-until-done). The Interpreter cache keys on engine_version: a changed
   model genuinely re-translates, an unchanged one is ~1ms cache-fast.
+
+And one for pictures:
+- ``detect_picture_languages`` — asks Interpreter the language of the text
+  read from each picture (services/ml/picture_text) and keeps what it reports.
+  Hourly, and it carries on by itself until the backlog is done.
+- ``read_pictures_with_interpreter`` — sends each still picture's file to
+  Interpreter's /v1/ocr and keeps its reading beside the GPU agent's. Once a
+  picture has it, the library takes the picture's text language from it
+  (picture_text.reading_in_use). Hourly, and it carries on by itself until
+  every picture is read.
 """
+import io
 import logging
+import os
+import time
 from datetime import UTC, datetime
 
 from celery.exceptions import SoftTimeLimitExceeded
+from PIL import Image
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..celery_app import celery
-from ..models import ImportSettings, Post
+from ..models import ImageRecord, ImportSettings, MLSettings, PictureText, Post
 from ..services import interpreter_client as ic
+from ..services import language_context as lc
+from ..services import share_copy
+from ..services.ml import picture_text as pt
+from ..services.ml.picture_text import (
+    PPOCR,
+    readable_text,
+    reading_in_use,
+    unasked_statement,
+)
+from ..services.redis_client import single_flight
 from ..utils.text import html_to_plain
 from ._sync_engine import sync_session_factory as _sync_session_factory
 
@@ -50,27 +75,6 @@ _RETRANSLATE_COUNTDOWN = 5
 _INTERRUPT_BACKOFF = 60
 _INTERRUPT_BACKOFF_MAX = 900
 
-# --- Translation acceptance gate -----------------------------------------------
-# Curator does NO language detection of its own — it accepts or rejects a
-# translation purely on Interpreter's reported detection. CJK is script-detected
-# (kana/hangul/kanji) and reliably high-confidence, so ja/ko/zh are trusted
-# outright (pure-kanji Japanese can even come back labelled zh ~0.75, still
-# correctly translated). Latin-script detection is a real statistical
-# probability, so a short English title Interpreter mis-labels as a European
-# language scores low; require it to clear this floor, else keep the original.
-# Calibrated 2026-07-09 against fresh (uncached) probes once Interpreter returned
-# real langdetect confidence: genuine German detected at 1.0, while a correctly-
-# detected but ambiguous latin string dipped to 0.86 — so a single constant can't win.
-# The floor is now operator-tunable (ImportSettings.translation_min_confidence)
-# with a stricter 0.90 default; per-post overrides
-# (Post.translation_override) rescue the false negatives it skips. Genuine German
-# and mis-flagged short English both land ~0.86, and single-word mis-flags sit at
-# a confident 1.0 no floor catches. Real langdetect fixed some cases at the
-# source (some short English titles now detect as English → passthrough), so this
-# floor is a safety net, not the primary fix. Re-tune via the "Test translation"
-# box (send fresh text — cache hits report 1.0).
-_CJK_LANGS = frozenset({"ja", "ko", "zh"})
-_DEFAULT_MIN_LATIN_CONFIDENCE = 0.90
 
 
 def _interrupt_backoff(retry_after) -> int:
@@ -304,24 +308,6 @@ def _summary(status: str, translated: int, scanned: int) -> str:
     return f"translated={translated} scanned={scanned}"
 
 
-def _accept(
-    language: str, confidence, min_confidence: float = _DEFAULT_MIN_LATIN_CONFIDENCE,
-) -> bool:
-    """Should curator store Interpreter's translation, or keep the original?
-    Consumes ONLY Interpreter's own detection (curator does none of its own):
-    CJK languages are trusted regardless of the reported number; a
-    latin-script detection must clear ``min_confidence`` (the operator-tunable
-    ImportSettings.translation_min_confidence). A missing confidence fails OPEN
-    (accept), so a service that omits the field never silently drops a
-    translation. Per-post ``force`` overrides bypass this entirely (see
-    ``_translate_one``)."""
-    if (language or "").split("-", 1)[0].lower() in _CJK_LANGS:
-        return True
-    if confidence is None:
-        return True
-    return confidence >= min_confidence
-
-
 def _translate_field(
     text: str, base_url: str, target: str, min_confidence: float, force: bool = False,
 ):
@@ -344,7 +330,7 @@ def _translate_field(
     # when a latin-script detection doesn't clear the confidence floor, so a short
     # English title mis-labelled as e.g. German isn't rewritten into the archive.
     # A 'force' override skips the gate — the operator is overriding a rejection.
-    if not force and not _accept(
+    if not force and not ic.accepts_detection(
         detected, res.get("detected_confidence"), min_confidence,
     ):
         return None, None, None
@@ -396,3 +382,420 @@ def _translate_one(
     title_res = _translate_field(title, base_url, target, min_confidence, force=force)
     desc_res = _translate_field(desc, base_url, target, min_confidence, force=force)
     return _store_translation(post, title_res, desc_res, target)
+
+
+# --- Each picture's language ---------------------------------------------------
+# One sweep at a time: the hourly beat and the sweep's own continuation would
+# otherwise ask Interpreter about the same pictures twice. The lock lasts the
+# hard time limit, so a killed worker frees it.
+_LANGUAGE_LOCK = "fc:picture-language"
+_LANGUAGE_TIME_LIMIT = 2100
+# A run stops taking new pictures after this long and hands on to a fresh run,
+# well inside the soft limit: a Japanese page is a full translation on
+# Interpreter's LLM, several seconds each.
+_LANGUAGE_BUDGET_SECONDS = 1500
+_LANGUAGE_CHUNK = 50
+
+
+@celery.task(
+    name="backend.app.tasks.translation.detect_picture_languages",
+    soft_time_limit=1800, time_limit=_LANGUAGE_TIME_LIMIT,
+)
+def detect_picture_languages() -> str:
+    """Ask Interpreter the language of each picture's text and keep its answer
+    (language, confidence, engine) on the picture's PP-OCRv5 reading. A
+    picture with no readable line is marked checked without asking. Runs
+    while reading the text in pictures and translation are both on and
+    Interpreter is healthy; otherwise does nothing. Works until the backlog
+    is done or its time budget is spent, then continues in a fresh run.
+    Returns a summary string."""
+    with single_flight(_LANGUAGE_LOCK, _LANGUAGE_TIME_LIMIT, "picture languages") as took:
+        if not took:
+            return "busy"
+        status, asked, retry_after, remaining = _language_sweep()
+    # After the lock is released, so the continuation can take it.
+    if status == "budget" and remaining:
+        detect_picture_languages.apply_async((), countdown=_RETRANSLATE_COUNTDOWN)
+    elif status == "interrupted" and remaining:
+        detect_picture_languages.apply_async((), countdown=_interrupt_backoff(retry_after))
+    return f"{status} — asked={asked} remaining={remaining}"
+
+
+def _language_sweep() -> tuple[str, int, float | None, int]:
+    """The sweep under the lock: (status, pictures asked, Retry-After hint,
+    pictures still waiting). status is "ok" (none left), "budget" (time to
+    hand on), "interrupted" (Interpreter busy or down), "stopped" (it refused
+    the request), "timeout", or why nothing ran ("disabled" and the like)."""
+    SessionLocal = _sync_session_factory()
+    with SessionLocal() as session:
+        if not MLSettings.load_sync(session).text_reading_enabled:
+            return "text reading off", 0, None, 0
+        ready = _translation_config(session)
+        if isinstance(ready, str):
+            return ready, 0, None, 0
+        base_url, target, min_confidence = ready
+        started = time.monotonic()
+        asked = 0
+        # Interpreter's /v1/detect names a chunk's languages in one call
+        # without translating; an Interpreter older than it is asked through
+        # translate, one picture at a time.
+        use_detect = True
+        # What Interpreter says of itself; from 1.2.0 it takes the language
+        # context (services/language_context), built once a run needs it.
+        about: dict = {}
+        context: _LanguageContext | None = None
+        while True:
+            found_rows = session.execute(_unasked_by_source(_LANGUAGE_CHUNK)).all()
+            if not found_rows:
+                return "ok", asked, None, 0
+            rows = [r[0] for r in found_rows]
+            if use_detect:
+                if time.monotonic() - started > _LANGUAGE_BUDGET_SECONDS:
+                    return "budget", asked, None, _count_language_waiting(session)
+                try:
+                    if context is None and lc.version_at_least(
+                        about.get("version"), _CONTEXT_FROM_VERSION,
+                    ):
+                        context = _language_context(session, min_confidence)
+                    if context is None:
+                        asked += _detect_languages(rows, base_url, about=about)
+                    else:
+                        for group, cands, hints in context.groups(found_rows):
+                            asked += _detect_languages(
+                                group, base_url, candidates=cands, hints=hints, about=about,
+                            )
+                    session.commit()
+                    continue
+                except ic.DetectUnsupported:
+                    session.rollback()
+                    use_detect = False
+                    log.info("picture language: Interpreter has no /v1/detect; "
+                             "asking through translate")
+                    continue
+                except ic.InterpreterUnavailable as e:
+                    session.rollback()
+                    return ("interrupted", asked, getattr(e, "retry_after", None),
+                            _count_language_waiting(session))
+                except ic.InterpreterBadRequest as e:
+                    session.rollback()
+                    log.warning("picture language: bad request: %s", e)
+                    return "stopped", asked, None, _count_language_waiting(session)
+                except SoftTimeLimitExceeded:
+                    session.rollback()
+                    return "timeout", asked, None, _count_language_waiting(session)
+            for row in rows:
+                if time.monotonic() - started > _LANGUAGE_BUDGET_SECONDS:
+                    return "budget", asked, None, _count_language_waiting(session)
+                try:
+                    asked += _ask_language(row, base_url, target)
+                    session.commit()
+                except ic.InterpreterUnavailable as e:
+                    session.rollback()
+                    return ("interrupted", asked, getattr(e, "retry_after", None),
+                            _count_language_waiting(session))
+                except ic.InterpreterBadRequest as e:
+                    session.rollback()
+                    log.warning("picture language: bad request: %s", e)
+                    return "stopped", asked, None, _count_language_waiting(session)
+                except SoftTimeLimitExceeded:
+                    session.rollback()
+                    return "timeout", asked, None, _count_language_waiting(session)
+
+
+def _detect_languages(
+    rows: list[PictureText], base_url: str, *,
+    candidates: list[str] | None = None, hints: dict[str, float] | None = None,
+    about: dict | None = None,
+) -> int:
+    """Record Interpreter's language for a chunk of readings, in place, from
+    one /v1/detect call: language, confidence and the letters it rests on.
+    `candidates` and `hints` are the language context for every reading in
+    the call. A reading with no line worth asking about is checked with no
+    language. Returns how many readings were asked about."""
+    words = [readable_text(row.lines or []) for row in rows]
+    asking = [i for i, w in enumerate(words) if w]
+    found = ic.detect(
+        [words[i] for i in asking], base_url=base_url,
+        candidates=candidates, hints=hints, about=about,
+    ) if asking else []
+    now = datetime.now(UTC)
+    for i, d in zip(asking, found, strict=True):
+        row = rows[i]
+        row.language = _clip(d["language"], 16)
+        row.language_confidence = d["confidence"]
+        row.language_chars = d["chars"]
+        row.language_engine = "detect"
+    for row in rows:
+        row.language_checked_at = now
+    return len(asking)
+
+
+def _ask_language(row: PictureText, base_url: str, target: str) -> int:
+    """Record Interpreter's language for one reading through translate, in
+    place, for an Interpreter without /v1/detect. Returns 1 when Interpreter
+    was asked, 0 when the reading had no line worth asking about (checked,
+    with no language). source "auto" is what makes Interpreter detect; with a
+    source named it would stamp that language at 1.0."""
+    words = readable_text(row.lines or [])
+    if words:
+        res = ic.translate([words], base_url=base_url, target=target, source="auto")
+        row.language = _clip(res["detected_lang"], 16)
+        row.language_confidence = res["detected_confidence"]
+        row.language_chars = None
+        row.language_engine = _clip(res["engine"], 32)
+    row.language_checked_at = datetime.now(UTC)
+    return 1 if words else 0
+
+
+# The first Interpreter version that takes candidates and hints. An older one
+# ignores them, but its answers would be read as if they had been used.
+_CONTEXT_FROM_VERSION = (1, 2, 0)
+
+
+def _unasked_by_source(limit: int):
+    """unasked_statement's readings with each one's artist and post, grouped
+    by artist and post so a chunk shares as much language context as it can."""
+    return (
+        select(PictureText, ImageRecord.artist_id, ImageRecord.primary_post_id)
+        .join(ImageRecord, ImageRecord.id == PictureText.image_record_id)
+        .where(
+            PictureText.reader == PPOCR, reading_in_use(),
+            PictureText.language_checked_at.is_(None),
+        )
+        .order_by(ImageRecord.artist_id, ImageRecord.primary_post_id, PictureText.id)
+        .limit(limit)
+    )
+
+
+class _LanguageContext:
+    """The library's language context for one sweep run: its candidates, each
+    artist's hints, and each post's title tag."""
+
+    def __init__(self, cands, by_artist, declared):
+        self.cands = cands
+        self.by_artist = by_artist
+        self.declared = declared
+
+    def groups(self, found_rows):
+        """(readings, candidates, hints) for each artist and title tag in a
+        chunk of (reading, artist id, post id) rows, in chunk order."""
+        out: dict[tuple, list[PictureText]] = {}
+        for row, artist_id, post_id in found_rows:
+            out.setdefault((artist_id, self.declared.get(post_id)), []).append(row)
+        for (artist_id, declared), rows in out.items():
+            hints = lc.post_hints(declared, self.by_artist.get(artist_id), self.cands)
+            yield rows, self.cands, hints
+
+
+def _language_context(session, min_confidence: float) -> _LanguageContext:
+    """Build the run's language context from what the library already holds:
+    post title tags, and Interpreter's trusted answers for read pictures."""
+    cfg = ImportSettings.load_sync(session)
+    declared = {}
+    for post_id, title in session.execute(
+        select(Post.id, Post.post_title).where(Post.post_title.is_not(None))
+    ).all():
+        lang = lc.declared_language(title)
+        if lang:
+            declared[post_id] = lang
+    known: list[str] = []
+    per_artist: dict[int, dict[str, int]] = {}
+    for artist_id, post_id, lang, conf, chars in session.execute(
+        select(
+            ImageRecord.artist_id, ImageRecord.primary_post_id, PictureText.language,
+            PictureText.language_confidence, PictureText.language_chars,
+        )
+        .join(ImageRecord, ImageRecord.id == PictureText.image_record_id)
+        .where(reading_in_use(), PictureText.language.is_not(None))
+    ).all():
+        page = lc.page_language(
+            declared.get(post_id), ic.trusted_language(lang, conf, min_confidence, chars),
+        )
+        if not page:
+            continue
+        known.append(page)
+        if artist_id is not None:
+            counts = per_artist.setdefault(artist_id, {})
+            counts[page] = counts.get(page, 0) + 1
+    always = ["en", *(ic.primary_language(c) for c in cfg.preferred_languages or [])]
+    cands = lc.candidates(known, always)
+    by_artist = {
+        a: hints for a, counts in per_artist.items()
+        if cands and (hints := lc.artist_hints(counts, cands))
+    }
+    return _LanguageContext(cands, by_artist, declared)
+
+
+def _clip(value, size: int) -> str | None:
+    """A reported value cut to its column's size, or None when it is empty."""
+    return str(value)[:size] if value else None
+
+
+def _count_language_waiting(session) -> int:
+    return int(session.execute(
+        select(func.count()).select_from(unasked_statement(None).subquery())
+    ).scalar_one())
+
+
+# --- Reading pictures with Interpreter -------------------------------------------
+# One sweep at a time, for the same reason as the language sweep: two would
+# send the same pictures. Interpreter reads one request at a time, so a second
+# sweep would only queue behind the first on its side too.
+_READ_LOCK = "fc:picture-read-interpreter"
+_READ_TIME_LIMIT = 2100
+# A run stops taking new pictures after this long and hands on to a fresh run,
+# well inside the soft limit, so other long maintenance work gets the lane
+# between runs. A page takes 1-7 s on Interpreter's CPU.
+_READ_BUDGET_SECONDS = 1500
+_READ_CHUNK = 25
+# The longest one picture's read may take. A long strip or a large page takes
+# seconds; a read still going after this long is recorded as not read rather
+# than holding up the library.
+_READ_TIMEOUT = 300
+# The largest file the service accepts (it answers 413 above 20 MB). A larger
+# picture is sent as a copy re-encoded under this, so it is read rather than
+# refused; reading a page at a smaller size finds the same text.
+_READ_MAX_BYTES = 20_000_000
+
+
+@celery.task(
+    name="backend.app.tasks.translation.read_pictures_with_interpreter",
+    soft_time_limit=1800, time_limit=_READ_TIME_LIMIT,
+)
+def read_pictures_with_interpreter() -> str:
+    """Read the text in each still picture with Interpreter's /v1/ocr and
+    keep it as the picture's 'interpreter' reading, beside the GPU agent's.
+    Each picture is read once; one Interpreter refuses is kept with the reason
+    and not sent again. Runs while the switch is on and Interpreter's address
+    is set; otherwise does nothing. Works until every picture is read or its
+    time budget is spent, then continues in a fresh run; when Interpreter is
+    busy or down it waits as long as Interpreter asks. Returns a summary."""
+    with single_flight(_READ_LOCK, _READ_TIME_LIMIT, "picture reading") as took:
+        if not took:
+            return "busy"
+        status, read, retry_after, remaining = _read_sweep()
+    # After the lock is released, so the continuation can take it.
+    if status == "budget" and remaining:
+        read_pictures_with_interpreter.apply_async((), countdown=_RETRANSLATE_COUNTDOWN)
+    elif status == "interrupted" and remaining:
+        read_pictures_with_interpreter.apply_async((), countdown=_interrupt_backoff(retry_after))
+    return f"{status} — read={read} remaining={remaining}"
+
+
+def _read_sweep() -> tuple[str, int, float | None, int]:
+    """The sweep under the lock: (status, pictures read, Retry-After hint,
+    pictures still waiting). status is "ok" (none left), "budget" (time to
+    hand on), "interrupted" (Interpreter busy or down), "off" (the switch was
+    turned off), "timeout", or why nothing ran."""
+    SessionLocal = _sync_session_factory()
+    with SessionLocal() as session:
+        if not _interpreter_reading_on(session):
+            return "off", 0, None, 0
+        cfg = ImportSettings.load_sync(session)
+        base_url = cfg.interpreter_base_url.strip()
+        if not base_url:
+            return "no translation service address", 0, None, 0
+        context = _language_context(session, cfg.translation_min_confidence)
+        started = time.monotonic()
+        read = 0
+        while True:
+            found_rows = session.execute(pt.unread_by_interpreter_statement(_READ_CHUNK)).all()
+            if not found_rows:
+                return "ok", read, None, 0
+            for group, cands, hints in context.groups(found_rows):
+                for image in group:
+                    if time.monotonic() - started > _READ_BUDGET_SECONDS:
+                        return "budget", read, None, _count_unread(session)
+                    try:
+                        _read_picture(session, image, base_url, cands, hints)
+                        session.commit()
+                        read += 1
+                    except ic.InterpreterUnavailable as e:
+                        session.rollback()
+                        return ("interrupted", read, getattr(e, "retry_after", None),
+                                _count_unread(session))
+                    except SoftTimeLimitExceeded:
+                        session.rollback()
+                        return "timeout", read, None, _count_unread(session)
+            # Turning the switch off stops the sweep at the next chunk.
+            if not _interpreter_reading_on(session):
+                return "off", read, None, _count_unread(session)
+
+
+def _read_picture(session, image: ImageRecord, base_url: str, cands, hints) -> None:
+    """Read one picture with Interpreter and store its reading, or why it was
+    not read: the file is gone, or Interpreter refused it."""
+    try:
+        with open(image.path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        values = pt.refused_row(f"file not readable: {e.strerror or e}")
+    else:
+        fitted = _fit_for_reading(
+            data, os.path.basename(image.path), image.width, image.height,
+        )
+        if fitted is None:
+            values = pt.refused_row(
+                f"over the service's {_READ_MAX_BYTES // 1_000_000} MB limit, "
+                "and no smaller copy could be made"
+            )
+        else:
+            body, name, width, height = fitted
+            try:
+                answer = ic.ocr(
+                    body, filename=name, base_url=base_url,
+                    timeout=_READ_TIMEOUT, candidates=cands, hints=hints,
+                )
+                # The service's boxes are in the pixels of the file it read.
+                values = pt.interpreter_row(answer, width, height)
+            except ic.PictureRefused as e:
+                values = pt.refused_row(str(e))
+    session.execute(
+        pg_insert(PictureText)
+        .values(image_record_id=image.id, reader=pt.INTERPRETER, **values)
+        .on_conflict_do_update(constraint="uq_picture_text_image_reader", set_=values)
+    )
+
+
+def _fit_for_reading(data: bytes, name: str, width, height):
+    """(file, file name, width, height) to send for one picture: the file as
+    it is while it is within the service's limit, otherwise a copy re-encoded
+    under it, named and measured as the copy. An animation's copy is its first
+    frame, which is the frame the service reads. None when the picture can't
+    be opened to make a copy."""
+    if len(data) <= _READ_MAX_BYTES:
+        return data, name, width, height
+    copy = share_copy.render_share_copy(data, _READ_MAX_BYTES)
+    if copy is None:
+        # Animated (render_share_copy keeps those whole) or unreadable.
+        frame = _first_frame(data)
+        copy = share_copy.render_share_copy(frame, _READ_MAX_BYTES) if frame else None
+    if copy is None or len(copy.data) > _READ_MAX_BYTES:
+        return None
+    with Image.open(io.BytesIO(copy.data)) as im:
+        size = im.size
+    return copy.data, os.path.splitext(name)[0] + copy.ext, size[0], size[1]
+
+
+def _first_frame(data: bytes) -> bytes | None:
+    """An animation's first frame as a PNG, or None when it can't be opened."""
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im.seek(0)
+            frame = im.convert("RGBA" if "transparency" in im.info else "RGB")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+    buf = io.BytesIO()
+    frame.save(buf, "PNG", compress_level=1)
+    return buf.getvalue()
+
+
+def _interpreter_reading_on(session) -> bool:
+    """The switch as stored now, read afresh rather than from the session."""
+    return bool(session.execute(
+        select(MLSettings.text_reading_interpreter_enabled).where(MLSettings.id == 1)
+    ).scalar_one())
+
+
+def _count_unread(session) -> int:
+    return int(session.execute(pt.unread_by_interpreter_count()).scalar_one())

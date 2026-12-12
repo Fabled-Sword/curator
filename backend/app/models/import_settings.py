@@ -17,6 +17,7 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -129,6 +130,13 @@ class ImportSettings(Base):
         # text() because alembic 0084 used sa.text(); see ml_settings for why
         # the form matters and why it is per-column.
         Float, nullable=False, default=0.9, server_default=text("0.9"),
+    )
+    # The languages the operator reads, most preferred first, as primary
+    # language codes ('en', 'ja'). When the same picture was posted in several
+    # languages (a comic page and its translation), the stacked gallery shows
+    # the copy in the first of these on top. Empty: the earliest copy leads.
+    preferred_languages: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"),
     )
 
     # Title-based WIP auto-tagging. When a freshly-imported post's

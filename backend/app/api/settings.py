@@ -38,6 +38,7 @@ _EDITABLE_FIELDS = (
     "interpreter_base_url",
     "translation_target_lang",
     "translation_min_confidence",
+    "preferred_languages",
     "wip_title_tagging_enabled",
     "import_scan_path",
     "import_watch_enabled",
@@ -90,6 +91,14 @@ async def update_import_settings():
             return jsonify(
                 {"error": "translation_min_confidence must be a number in [0, 1]"}
             ), 400
+    if "preferred_languages" in body:
+        langs = _preferred_languages(body["preferred_languages"])
+        if langs is None:
+            return jsonify({"error": (
+                "preferred_languages must be a list of up to "
+                f"{_MAX_PREFERRED_LANGUAGES} language codes such as \"en\" or \"ja\""
+            )}), 400
+        body["preferred_languages"] = langs
     if "series_suggest_threshold" in body:
         v = body["series_suggest_threshold"]
         if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0 or v > 1:
@@ -132,12 +141,39 @@ async def update_import_settings():
 
     async with get_session() as session:
         row = await ImportSettings.load(session)
+        languages_were = list(row.preferred_languages or [])
         for field in _EDITABLE_FIELDS:
             if field in body:
                 setattr(row, field, body[field])
         await session.commit()
 
+    if "preferred_languages" in body and body["preferred_languages"] != languages_were:
+        # The fold picks which copy leads each stack: run it now, so the
+        # gallery follows the new order without waiting for the hourly pass.
+        from ..tasks.admin import fold_variants_task
+        fold_variants_task.delay()
+
     return await get_import_settings()
+
+
+_MAX_PREFERRED_LANGUAGES = 10
+
+
+def _preferred_languages(value) -> list[str] | None:
+    """The submitted list as stored: each code's primary subtag, lower-cased,
+    first occurrence kept. None when it is not a list of language codes."""
+    if not isinstance(value, list) or len(value) > _MAX_PREFERRED_LANGUAGES:
+        return None
+    out: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            return None
+        code = ic.primary_language(item)
+        if not (2 <= len(code) <= 3 and code.isascii() and code.isalpha()):
+            return None
+        if code not in out:
+            out.append(code)
+    return out
 
 
 @settings_bp.route("/settings/wip-title/scan", methods=["POST"])
@@ -321,16 +357,16 @@ async def translation_probe():
         cfg = await ImportSettings.load(session)
     base_url = (cfg.interpreter_base_url or "").strip()
     if not base_url:
-        return jsonify({"error": "no Interpreter base URL is set"}), 400
+        return jsonify({"error": "no translation service URL is set"}), 400
     target = (cfg.translation_target_lang or "en").strip() or "en"
     try:
         res = await asyncio.to_thread(
             ic.translate, [text], base_url=base_url, target=target,
         )
     except ic.InterpreterUnavailable as e:
-        return jsonify({"error": f"Interpreter unavailable: {e}"}), 503
+        return jsonify({"error": f"Translation service unavailable: {e}"}), 503
     except ic.InterpreterBadRequest as e:
-        return jsonify({"error": f"Interpreter rejected the request: {e}"}), 400
+        return jsonify({"error": f"Translation service rejected the request: {e}"}), 400
     translations = res.get("translations") or []
     return jsonify({
         "target": target,

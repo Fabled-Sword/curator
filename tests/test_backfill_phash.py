@@ -5,29 +5,9 @@ from PIL import Image
 
 from backend.app.models import ImageRecord
 from backend.app.tasks.maintenance import backfill_phash
+from tests.doubles import bound_session_factory as _sf
 
 pytestmark = pytest.mark.integration
-
-
-class _Ctx:
-    def __init__(self, s):
-        self.s = s
-
-    def __enter__(self):
-        return self.s
-
-    def __exit__(self, *a):
-        return False
-
-
-def _sf(db_sync):
-    """sessionmaker-like returning the test's bound session, so the task
-    runs against the same transaction / sees the seeded rows."""
-    class _SM:
-        def __call__(self):
-            return _Ctx(db_sync)
-
-    return _SM()
 
 
 def _img(path, color):

@@ -1,7 +1,6 @@
 """Share copies (services/share_copy.py): the readable name, the size cap, the
 format each source becomes, and that no metadata survives into the copy."""
 import io
-import random
 import zipfile
 
 from PIL import ExifTags, Image, ImageCms
@@ -14,20 +13,10 @@ from backend.app.services.share_copy import (
     share_stem,
     unique_name,
 )
+from tests.factories import encoded_picture as _encoded
+from tests.factories import noise_picture as _noise
 
 MB = 1_000_000
-
-
-def _noise(mode: str, size: tuple[int, int], seed: int = 0) -> Image.Image:
-    bands = len(mode)
-    data = random.Random(seed).randbytes(size[0] * size[1] * bands)
-    return Image.frombytes(mode, size, data)
-
-
-def _encoded(img: Image.Image, fmt: str, **kw) -> bytes:
-    buf = io.BytesIO()
-    img.save(buf, fmt, **kw)
-    return buf.getvalue()
 
 
 def _open(data: bytes) -> Image.Image:

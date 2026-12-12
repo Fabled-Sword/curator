@@ -8,8 +8,8 @@
       item-title="name" item-value="value"
       no-filter clearable hide-details density="compact" variant="outlined"
       :placeholder="store.describeEnabled
-        ? 'Filter by tag or artist, or describe a picture…'
-        : 'Filter by tag or artist…'"
+        ? 'Filter by tag, artist or words, or describe a picture…'
+        : 'Filter by tag, artist or words…'"
       prepend-inner-icon="mdi-filter-variant"
       class="fc-filterbar__search"
       @update:search="onSearch"
@@ -82,6 +82,13 @@
         title="Pictures ranked by how well they match this description"
         @click:close="clearDescribe"
       >“{{ store.filter.describe }}”</v-chip>
+      <v-chip
+        v-if="store.filter.words"
+        size="small" closable color="accent" variant="tonal"
+        prepend-icon="mdi-text-recognition"
+        title="Pictures whose text, read by the GPU agent, holds every one of these words"
+        @click:close="clearWords"
+      >Words: {{ store.filter.words }}</v-chip>
     </div>
 
     <v-spacer />
@@ -249,6 +256,7 @@ const hasActiveFilters = computed(() =>
   store.filter.similar_to != null ||
   store.filter.describe != null ||
   store.filter.collection_id != null ||
+  store.filter.words != null ||
   hasRefineFilters.value
 )
 
@@ -266,11 +274,13 @@ function toggleRefine() {
 
 function iconFor(raw) {
   if (raw.kind === 'describe') return 'mdi-text-search'
+  if (raw.kind === 'words') return 'mdi-text-recognition'
   if (raw.kind === 'collection') return 'mdi-folder-heart-outline'
   return raw.kind === 'artist' ? 'mdi-account' : tagStore.iconFor(raw.kind)
 }
 function subtitleFor(raw) {
   if (raw.kind === 'describe') return 'search by description'
+  if (raw.kind === 'words') return 'words written in the picture'
   if (raw.kind === 'collection') return `collection · ${raw.count.toLocaleString()} pictures`
   if (raw.kind === 'artist') return 'artist'
   return raw.fandom_name ? `character · ${raw.fandom_name}` : raw.kind
@@ -285,6 +295,13 @@ function describeItem(q) {
   const text = q.trim().slice(0, 200)
   if (text.length < DESCRIBE_MIN_CHARS) return []
   return [{ kind: 'describe', name: text, value: `describe:${text}` }]
+}
+// Typed text is also offered as words to find in the pictures' read text.
+// Any length counts: a word of Japanese or Chinese can be one character.
+function wordsItem(q) {
+  const text = q.trim().replace(/\s+/g, ' ').slice(0, 200)
+  if (!text) return []
+  return [{ kind: 'words', name: text, value: `words:${text}` }]
 }
 function chipColor(id) {
   // Tag chips use the same per-kind palette as the rest of the app; we only
@@ -321,6 +338,7 @@ function onSearch(q) {
       ])
       searchItems.value = [
         ...describeItem(q),
+        ...wordsItem(q),
         ...collections.map((c) => ({
           kind: 'collection', id: c.id, name: c.name, count: c.count, value: `collection:${c.id}`,
           raw: c,
@@ -334,7 +352,7 @@ function onSearch(q) {
         })),
       ]
     } catch {
-      searchItems.value = describeItem(q)
+      searchItems.value = [...describeItem(q), ...wordsItem(q)]
     } finally {
       searchLoading.value = false
     }
@@ -349,6 +367,8 @@ function onPick(value) {
   if (item.kind === 'collection') {
     store.noteCollection(item.raw)
     pushFilter((n) => { n.collection_id = item.id })
+  } else if (item.kind === 'words') {
+    pushFilter((n) => { n.words = item.name })
   } else if (item.kind === 'describe') {
     // A ranked view of its own: it replaces a similar-to view rather than
     // composing with it.
@@ -401,6 +421,7 @@ function clearArtist() {
 function clearSimilar() { pushFilter((n) => { n.similar_to = null }) }
 function clearCollection() { pushFilter((n) => { n.collection_id = null }) }
 function clearDescribe() { pushFilter((n) => { n.describe = null }) }
+function clearWords() { pushFilter((n) => { n.words = null }) }
 function setMedia(m) { pushFilter((n) => { n.media_type = m }) }
 function setSort(s) { pushFilter((n) => { n.sort = s }) }
 function clearAll() { router.push({ name: 'gallery', query: {} }) }

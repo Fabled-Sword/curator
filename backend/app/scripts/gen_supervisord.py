@@ -164,6 +164,9 @@ def render() -> str:
             "logfile=/dev/fd/1",
             "logfile_maxbytes=0",
             "loglevel=info",
+            # Not the working directory (/app), which the app's user cannot
+            # write: the container runs as PUID, not root.
+            "pidfile=/tmp/supervisord.pid",
             "",
         ]),
         # THE CONTROL SOCKET, and it is not optional furniture.

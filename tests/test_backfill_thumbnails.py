@@ -6,6 +6,7 @@ import pytest
 
 from backend.app.models import ImageRecord
 from backend.app.tasks.thumbnail import _thumb_is_valid
+from tests.doubles import bound_session_factory as _sf
 
 pytestmark = pytest.mark.integration
 
@@ -52,27 +53,6 @@ def test_thumb_is_valid_header_only_below_min_size(tmp_path):
 
 
 # --- backfill_thumbnails planner tests ------------------------------------
-
-
-class _Ctx:
-    def __init__(self, s):
-        self.s = s
-
-    def __enter__(self):
-        return self.s
-
-    def __exit__(self, *a):
-        return False
-
-
-def _sf(db_sync):
-    """sessionmaker-like returning the test's bound session, matching the
-    pattern in tests/test_backfill_phash.py."""
-    class _SM:
-        def __call__(self):
-            return _Ctx(db_sync)
-
-    return _SM()
 
 
 def _sha(prefix: str) -> str:

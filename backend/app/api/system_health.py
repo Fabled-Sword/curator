@@ -126,9 +126,46 @@ def _cpu_runtimes(details: dict) -> list[str]:
     return out
 
 
+def _vram_paused(details: dict) -> str | None:
+    """Why an agent's VRAM guard has it paused, or None when it is not.
+
+    The agent runs on someone's own computer and pauses itself, models
+    unloaded, while that computer's apps need the GPU memory back. It keeps
+    checking in while paused, so without this it would read as running while
+    its queue sits still."""
+    vram = details.get("vram")
+    if not isinstance(vram, dict) or vram.get("paused") is not True:
+        return None
+    return vram.get("reason") or "too little GPU memory free"
+
+
+def _skipped_families(details: dict) -> str | None:
+    """The job families an agent skips because its card cannot run them within
+    the memory its computer can spare, as "text jobs: why", or None."""
+    vram = details.get("vram")
+    skipped = vram.get("skipped") if isinstance(vram, dict) else None
+    if not isinstance(skipped, dict) or not skipped:
+        return None
+    return "; ".join(f"{family} jobs: {why}" for family, why in sorted(skipped.items()))
+
+
 def _learned_state(name: str, state: str, age: float, details: dict) -> tuple[str, str]:
     """A roster row's state and its sentence, degraded included."""
     if state == _OK:
+        skipped = _skipped_families(details)
+        if skipped:
+            return _DEGRADED, (
+                f"{name} skips {skipped}. Those jobs stay queued for an agent on a "
+                "card with more memory; lowering its VRAM reserve on the agent page "
+                "makes it try again."
+            )
+        paused = _vram_paused(details)
+        if paused:
+            return _DEGRADED, (
+                f"{name} is paused to give the GPU back to its computer: {paused}. "
+                "Lower its VRAM reserve on the agent page only if that computer "
+                "can spare the memory."
+            )
         cpu = _cpu_runtimes(details)
         if cpu:
             return _DEGRADED, (

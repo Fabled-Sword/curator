@@ -728,7 +728,8 @@ def recover_stalled_backup_runs() -> int:
 
 @celery.task(name="backend.app.tasks.maintenance.recover_stalled_library_audit_runs")
 def recover_stalled_library_audit_runs() -> int:
-    """Flip LibraryAuditRun rows with no progress in the stall window to error.
+    """Flip LibraryAuditRun rows with no progress in the stall window to error,
+    whether scanning ('running') or being applied ('applying').
 
     A SIGKILL'd run would otherwise hold start_audit_run's exclusive guard. The
     window runs from last_progress_at: a chunked scan stays 'running' across many
@@ -741,11 +742,14 @@ def recover_stalled_library_audit_runs() -> int:
         stall_minutes=LIBRARY_AUDIT_STALL_THRESHOLD_MINUTES,
         keep_runs=None,
         label="recover_stalled_library_audit_runs",
+        # A smaller-copies run being applied works in chunks the same way.
+        statuses=("running", "applying"),
     )
 
 
 def _recover_stalled_runs(
     model, *, stall_minutes: int, keep_runs: int | None, label: str,
+    statuses: tuple[str, ...] = ("running",),
 ) -> int:
     """Shared recovery sweep for run-tracking tables that share the
     status/last_progress_at/started_at/finished_at/error/id columns (library
@@ -759,7 +763,7 @@ def _recover_stalled_runs(
     with SessionLocal() as session:
         result = session.execute(
             update(model)
-            .where(model.status == "running")
+            .where(model.status.in_(statuses))
             .where(func.coalesce(model.last_progress_at, model.started_at) < cutoff)
             .values(
                 status="error", finished_at=now,

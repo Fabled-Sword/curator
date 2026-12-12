@@ -32,7 +32,7 @@ async def folder_state():
         path = Path(settings.import_scan_path)
         last_batch = (await session.execute(
             select(ImportBatch)
-            .where(ImportBatch.scan_mode.in_(["quick", "deep"]))
+            .where(ImportBatch.scan_mode.in_(["quick", "deep", "reread"]))
             .order_by(ImportBatch.started_at.desc())
             .limit(1)
         )).scalar_one_or_none()
@@ -82,6 +82,7 @@ async def folder_state():
         "last_pickup": None if last_batch is None else {
             "id": last_batch.id,
             "triggered_by": last_batch.triggered_by,
+            "scan_mode": last_batch.scan_mode,
             "started_at": _iso(last_batch.started_at),
             "finished_at": _iso(last_batch.finished_at),
             "status": last_batch.status,
@@ -102,8 +103,10 @@ async def folder_state():
 async def trigger_scan():
     body = await request.get_json(silent=True) or {}
     mode = body.get("mode", "quick")
-    if mode not in ("quick", "deep", "verify"):
-        return jsonify({"error": f"mode {mode!r} not supported; use 'quick', 'deep', or 'verify'"}), 400
+    if mode not in ("quick", "deep", "reread", "verify"):
+        return jsonify({
+            "error": f"mode {mode!r} not supported; use 'quick', 'deep', 'reread' or 'verify'",
+        }), 400
 
     # 'verify' is a library task — short-circuit the import_root walk
     # (no ImportBatch, no per-file ImportTasks).

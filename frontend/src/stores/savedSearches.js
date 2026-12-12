@@ -96,6 +96,7 @@ export function suggestName (filter, labels = {}, artistLabel = null, collection
   }
   for (const id of filter.tag_exclude || []) parts.push(`not ${labels[id] || `tag ${id}`}`)
   if (filter.describe) parts.push(`“${filter.describe}”`)
+  if (filter.words) parts.push(`words “${filter.words}”`)
   if (filter.media_type === 'video') parts.push('videos')
   if (filter.untagged) parts.push('untagged')
   const name = parts.join(' · ')

@@ -22,6 +22,11 @@
 # container cannot mount one path two ways. That is a non-issue: it
 # is the same codebase either way.
 #
+# `restart: unless-stopped` is deliberate, not a leftover. This file runs under
+# plain `docker compose`, whose own default (`no`) never brings a container
+# back after a crash or a reboot. Swarm ignores the key; `docker-compose.yml`
+# is the Swarm shape and carries no restart policy.
+#
 # Fabled Curator has no authentication. Whatever can reach ${PORT} is an
 # administrator of your whole library. Do not publish this port beyond a
 # network you trust — see "Before you expose it" in README.md.
@@ -75,6 +80,8 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/0
       SECRET_KEY: ${SECRET_KEY:-change-me-before-you-expose-this}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
     ports:
       - "${PORT:-8080}:8080"
     volumes:

@@ -31,6 +31,7 @@ from ..models import (
     ImageProvenance,
     ImageRecord,
     ImageVariant,
+    PictureText,
     Post,
     Source,
     Tag,
@@ -258,6 +259,7 @@ def _apply_scope(
     tag_or_groups=None, tag_exclude=None,
     platform=None, untagged=False, no_artist=False,
     date_from=None, date_to=None, hidden_tag_ids=None, collection_id=None,
+    words=None,
     viewer=None,
 ):
     """Apply the composable gallery filters to a statement.
@@ -283,6 +285,9 @@ def _apply_scope(
     - untagged: NOT EXISTS any image_tag row.
     - no_artist: ImageRecord.artist_id IS NULL.
     - date_from / date_to: half-open [from, to) bounds on effective_date.
+    - words: the text read in the picture (picture_text, any reader) must
+      contain every whitespace-separated word, case-insensitively, as a
+      substring, so a word in a script written without spaces matches too.
     - collection_id: EXISTS a collection_image row putting the image in that
       collection.
     - viewer: the account id whose view this is (services/visibility.py), or
@@ -320,6 +325,11 @@ def _apply_scope(
         )
     if no_artist:
         stmt = stmt.where(ImageRecord.artist_id.is_(None))
+    for word in _words(words):
+        stmt = stmt.where(exists().where(
+            PictureText.image_record_id == ImageRecord.id,
+            PictureText.text.ilike(f"%{_like_escape(word)}%", escape="\\"),
+        ))
     if collection_id is not None:
         stmt = stmt.where(exists().where(
             collection_image.c.image_record_id == ImageRecord.id,
@@ -333,6 +343,25 @@ def _apply_scope(
     if date_to is not None:
         stmt = stmt.where(eff < date_to)
     return visibility.scope(stmt, viewer)
+
+
+# A words search takes at most this many words; more add nothing a person
+# typing a phrase from a page needs, and each is its own clause.
+MAX_WORDS = 8
+
+
+def _words(words: str | None) -> list[str]:
+    """The distinct words of a words search, in order, at most MAX_WORDS."""
+    out: list[str] = []
+    for w in (words or "").split():
+        if w.lower() not in (o.lower() for o in out):
+            out.append(w)
+    return out[:MAX_WORDS]
+
+
+def _like_escape(text: str) -> str:
+    """`text` with LIKE's wildcards escaped, to match literally."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _platform_clause(platform):
@@ -631,6 +660,7 @@ class GalleryService:
         date_to: datetime | None = None,
         include_hidden: bool = False,
         collection_id: int | None = None,
+        words: str | None = None,
     ) -> GalleryPage:
         if limit < 1 or limit > 200:
             raise ValueError("limit must be between 1 and 200")
@@ -655,7 +685,7 @@ class GalleryService:
             tag_or_groups=tag_or_groups, tag_exclude=tag_exclude,
             platform=platform, untagged=untagged, no_artist=no_artist,
             date_from=date_from, date_to=date_to, hidden_tag_ids=hidden,
-            collection_id=collection_id,
+            collection_id=collection_id, words=words,
         )
 
         descending = sort not in _ASCENDING_SORTS
@@ -705,10 +735,11 @@ class GalleryService:
         tile is the post's first picture in gallery order and carries the ids
         of the post's pictures that match the filter. `limit` counts tiles.
 
-        A picture the artist posted again later (an `ImageVariant` copy) folds
-        under its earliest copy: it leaves its own post's tile and joins the
-        tile of the earlier copy, listed in `variant_ids`. A copy whose
-        earlier copy doesn't match the filter keeps its place."""
+        A picture the artist posted again in another post (an `ImageVariant`
+        copy) folds under the copy that leads it (the one in the preferred
+        language, else the earliest; see services/variant_fold): it leaves its
+        own post's tile and joins the lead's tile, listed in `variant_ids`. A
+        copy whose lead doesn't match the filter keeps its place."""
         if limit < 1 or limit > 200:
             raise ValueError("limit must be between 1 and 200")
         if filters.get("post_id") is not None:
@@ -840,6 +871,7 @@ class GalleryService:
         date_to: datetime | None = None,
         include_hidden: bool = False,
         collection_id: int | None = None,
+        words: str | None = None,
     ) -> list[TimelineBucket]:
         eff = _effective_date_col()
         year_col = func.date_part("year", eff).label("yr")
@@ -860,7 +892,7 @@ class GalleryService:
             tag_or_groups=tag_or_groups, tag_exclude=tag_exclude,
             platform=platform, untagged=untagged, no_artist=no_artist,
             date_from=date_from, date_to=date_to, hidden_tag_ids=hidden,
-            collection_id=collection_id,
+            collection_id=collection_id, words=words,
         )
         stmt = stmt.group_by(year_col, month_col).order_by(year_col.desc(), month_col.desc())
         rows = (await self.session.execute(stmt)).all()
@@ -876,6 +908,7 @@ class GalleryService:
         no_artist: bool = False, date_from: datetime | None = None,
         date_to: datetime | None = None, include_hidden: bool = False,
         collection_id: int | None = None,
+        words: str | None = None,
     ) -> str | None:
         """Returns a cursor that, when passed to scroll() with the same sort,
         positions at the first image of the given year-month. None if the
@@ -901,7 +934,7 @@ class GalleryService:
             tag_or_groups=tag_or_groups, tag_exclude=tag_exclude,
             platform=platform, untagged=untagged, no_artist=no_artist,
             date_from=date_from, date_to=date_to, hidden_tag_ids=hidden,
-            collection_id=collection_id,
+            collection_id=collection_id, words=words,
         )
         descending = sort != "oldest"
         if descending:
@@ -929,6 +962,7 @@ class GalleryService:
         date_from: datetime | None = None, date_to: datetime | None = None,
         include_hidden: bool = False,
         collection_id: int | None = None,
+        words: str | None = None,
     ) -> tuple[int, int | None]:
         """How many pictures the filter matches, and how many of those came
         into the library after `since` (None when `since` is None). A saved
@@ -951,7 +985,7 @@ class GalleryService:
             tag_or_groups=tag_or_groups, tag_exclude=tag_exclude,
             platform=platform, untagged=untagged, no_artist=no_artist,
             date_from=date_from, date_to=date_to, hidden_tag_ids=hidden,
-            collection_id=collection_id,
+            collection_id=collection_id, words=words,
         )
         row = (await self.session.execute(stmt)).one()
         return int(row[0]), (int(row[1]) if new is not None else None)
@@ -968,6 +1002,7 @@ class GalleryService:
         date_from: datetime | None = None, date_to: datetime | None = None,
         include_hidden: bool = False,
         collection_id: int | None = None,
+        words: str | None = None,
     ) -> RelatedTags:
         """The tags most characteristic of the filter's results (see
         rank_related), leaving out the tags the filter already names and the
@@ -985,7 +1020,7 @@ class GalleryService:
             tag_or_groups=tag_or_groups, tag_exclude=tag_exclude,
             platform=platform, untagged=untagged, no_artist=no_artist,
             date_from=date_from, date_to=date_to, hidden_tag_ids=hidden,
-            collection_id=collection_id,
+            collection_id=collection_id, words=words,
         )
         # One past the cap tells a capped sample from results that fit.
         sample = (
@@ -1061,6 +1096,7 @@ class GalleryService:
         date_from: datetime | None = None, date_to: datetime | None = None,
         include_hidden: bool = False,
         collection_id: int | None = None,
+        words: str | None = None,
     ) -> GalleryFacets:
         """Live facet counts scoped to the current filter. Each facet GROUP is
         computed with all OTHER active filters applied but its OWN selection
@@ -1079,6 +1115,7 @@ class GalleryService:
             "artist_id": artist_id, "media_type": media_type,
             "tag_or_groups": tag_or_groups, "tag_exclude": tag_exclude,
             "hidden_tag_ids": hidden, "collection_id": collection_id,
+            "words": words,
         }
 
         # total — the full active filter (the headline result count).
@@ -1162,6 +1199,7 @@ class GalleryService:
         exclude_wip: bool = False,
         reach: float = 0.0, exclude_ids: list[int] | None = None,
         collection_id: int | None = None,
+        words: str | None = None,
     ) -> list[GalleryImage] | None:
         """Visual "more like this": images near `image_id`'s SigLIP embedding
         (pgvector, HNSW-indexed — alembic 0036), then DIVERSIFIED so the result
@@ -1236,6 +1274,7 @@ class GalleryService:
             tag_or_groups=tag_or_groups, tag_exclude=tag_exclude,
             platform=platform, untagged=untagged, no_artist=no_artist,
             date_from=date_from, date_to=date_to, collection_id=collection_id,
+            words=words,
         )
         stmt = stmt.order_by(distance.asc()).limit(pool_n)
         rows = (await self.session.execute(stmt)).all()
@@ -1258,6 +1297,7 @@ class GalleryService:
         date_from: datetime | None = None, date_to: datetime | None = None,
         include_hidden: bool = False,
         collection_id: int | None = None,
+        words: str | None = None,
     ) -> list[GalleryImage]:
         """Search by description: pictures ranked by how close their SigLIP
         embedding is to `vector`, the text encoder's vector for the typed
@@ -1282,6 +1322,7 @@ class GalleryService:
             hidden_tag_ids=hidden,
             platform=platform, untagged=untagged, no_artist=no_artist,
             date_from=date_from, date_to=date_to, collection_id=collection_id,
+            words=words,
         )
         stmt = stmt.order_by(distance.asc()).limit(limit)
         rows = (await self.session.execute(stmt)).all()

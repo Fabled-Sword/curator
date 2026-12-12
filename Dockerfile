@@ -33,7 +33,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libwebp7 \
         libpng16-16 \
         ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    # entrypoint.sh starts as root, gives the folders to PUID:PGID and runs
+    # the app as that user through setpriv (util-linux, in the base image).
+    && setpriv --version
 
 WORKDIR /app
 

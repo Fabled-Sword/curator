@@ -85,6 +85,12 @@ def _run_import_task(import_task_id: int) -> dict:
 
         task.status = "processing"
         task.started_at = datetime.now(UTC)
+        # A run that starts has no outcome yet. A retried row, or one a
+        # recovery sweep marked while its job was already with a worker,
+        # would otherwise keep the old error and end time through to
+        # 'complete'.
+        task.error = None
+        task.finished_at = None
         session.add(task)
         session.commit()
 

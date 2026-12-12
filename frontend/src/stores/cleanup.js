@@ -71,10 +71,24 @@ export const useCleanupStore = defineStore('cleanup', () => {
     return await api.post(`/api/cleanup/audit/${id}/cancel`)
   }
 
+  // A smaller-copies run's pairs, least alike first, with what applying the
+  // run would do now: { pairs, counts: { to_merge, bytes, kept } }.
+  async function auditPairs(id, offset, limit) {
+    return await api.get(`/api/cleanup/audit/${id}/pairs`, { params: { offset, limit } })
+  }
+
+  // Mark pairs kept (the smaller copy stays) or not; copyIds null marks every
+  // pair of the run. Returns { changed, counts }.
+  async function keepAuditPairs(id, keep, copyIds = null) {
+    const body = copyIds === null ? { keep } : { keep, copy_ids: copyIds }
+    return await api.post(`/api/cleanup/audit/${id}/pairs/keep`, { body })
+  }
+
   return {
     defaults, recentRuns,
     loadDefaults,
     previewMinDim, deleteMinDim,
     startAudit, getAudit, loadHistory, latestAuditForRule, applyAudit, cancelAudit,
+    auditPairs, keepAuditPairs,
   }
 })

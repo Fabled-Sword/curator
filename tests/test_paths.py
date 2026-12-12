@@ -51,6 +51,17 @@ def test_hash_suffixed_name():
     assert hash_suffixed_name("photo", h, ".png") == "photo__abcdef1234.png"
 
 
+def test_a_file_already_named_for_its_bytes_is_not_suffixed_twice():
+    h = "abcdef1234567890" + "0" * 48
+    assert hash_suffixed_name("photo__abcdef1234", h, ".png") == "photo__abcdef1234.png"
+
+
+def test_a_name_from_other_bytes_still_gets_this_files_suffix():
+    h = "abcdef1234567890" + "0" * 48
+    assert (hash_suffixed_name("photo__0123456789", h, ".png")
+            == "photo__0123456789__abcdef1234.png")
+
+
 def test_derive_top_level_artist_present():
     assert derive_top_level_artist(Path("/import/Alice/x.png"), IMPORT) == "Alice"
 

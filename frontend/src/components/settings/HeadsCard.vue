@@ -472,25 +472,7 @@ function relTime(iso) {
 .fc-auto {
   border-top: 1px solid rgb(var(--v-theme-surface-light)); padding-top: 16px;
 }
-.fc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.fc-chip {
-  font-size: 12px; padding: 2px 8px; border-radius: 999px;
-  background: rgb(var(--v-theme-surface-light));
-  color: rgb(var(--v-theme-on-surface-variant));
-}
-.fc-chip strong { color: rgb(var(--v-theme-on-surface)); }
-
-.fc-stats { display: flex; gap: 28px; }
-.fc-stat__n {
-  font-size: 22px; font-weight: 700; line-height: 1.1;
-  color: rgb(var(--v-theme-on-surface));
-  font-family: 'JetBrains Mono', monospace;
-}
 .fc-stat__n--time { font-size: 15px; font-weight: 600; }
-.fc-stat__l {
-  font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
-  color: rgb(var(--v-theme-on-surface-variant));
-}
 
 .fc-empty {
   text-align: center; padding: 18px 12px;

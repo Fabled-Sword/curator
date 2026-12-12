@@ -8,6 +8,19 @@ own terms.
 
 from __future__ import annotations
 
+import contextlib
+
+from PIL import Image, ImageDraw, ImageFont
+
+
+def bound_session_factory(session):
+    """Stands in for a task's sync sessionmaker: each call hands out the test's
+    own session, so the task runs in the test's transaction and sees the rows
+    the test seeded. Leaving the task's `with` block neither commits nor
+    closes it. Patch it over the task module's `_sync_session_factory` as
+    `lambda: bound_session_factory(db_sync)`."""
+    return lambda: contextlib.nullcontext(session)
+
 
 class RecordingSession:
     """A session double that COLLECTS statements instead of running them.
@@ -169,3 +182,16 @@ class InMemoryRedis:
         if name not in self.keys:
             return -2
         return self.ttls.get(name, -1)
+
+
+def comic_page(words: str, size=(1200, 1700)) -> Image.Image:
+    """A comic page: shaded art with a speech bubble holding `words`. Two
+    pages with different words are a page and its translation; one resized is
+    a smaller copy."""
+    im = Image.linear_gradient("L").resize(size)
+    draw = ImageDraw.Draw(im)
+    draw.rectangle((100, 900, 1100, 1600), fill=60, outline=0, width=6)
+    draw.line((100, 900, 1100, 1600), fill=200, width=8)
+    draw.ellipse((150, 200, 750, 520), fill=255, outline=0, width=4)
+    draw.multiline_text((230, 290), words, fill=0, font=ImageFont.load_default(size=40))
+    return im.convert("RGB")

@@ -1,8 +1,12 @@
-"""LibraryAuditRun — async transparency / single_color audit lifecycle.
+"""LibraryAuditRun — async library audit lifecycle (transparency,
+single_color, smaller_copies).
 
-State machine: running → ready → applied / cancelled / error.
+State machine: running → ready → applied / cancelled / error; a
+smaller_copies run passes through applying between ready and applied.
 matched_ids JSONB is appended-to by scan_library_for_rule; apply_audit_run
-reads it and routes through cleanup_service.delete_images.
+reads it and routes through cleanup_service.delete_images. A smaller_copies
+run keeps its matches as SmallerCopyPair rows instead, and its apply totals
+in params["result"].
 """
 
 from datetime import datetime
@@ -25,7 +29,7 @@ class LibraryAuditRun(Base):
         String(16), nullable=False, default="running", index=True,
         server_default="running",
     )
-    # running | ready | applied | cancelled | error
+    # running | ready | applying | applied | cancelled | error
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(),
     )

@@ -52,6 +52,7 @@
         :color="sel.isSelectMode ? 'accent' : undefined"
         :variant="sel.isSelectMode ? 'flat' : 'tonal'"
         size="small"
+        :title="sel.isSelectMode ? 'Stop selecting (Esc)' : 'Select pictures to edit together'"
         @click="sel.isSelectMode ? sel.exitSelectMode() : sel.enterSelectMode()"
       >{{ sel.isSelectMode ? 'Done' : 'Select' }}</v-btn>
     </Teleport>
@@ -87,7 +88,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useGalleryStore } from '../stores/gallery.js'
 import { useModalStore } from '../stores/modal.js'
@@ -104,7 +105,7 @@ import SavedSearchStrip from '../components/gallery/SavedSearchStrip.vue'
 import CollectionHeader from '../components/collections/CollectionHeader.vue'
 import BulkEditorPanel from '../components/gallery/BulkEditorPanel.vue'
 import MoreLikeThisRow from '../components/gallery/MoreLikeThisRow.vue'
-import { useGallerySelectionStore } from '../stores/gallerySelection.js'
+import { escapeAction, useGallerySelectionStore } from '../stores/gallerySelection.js'
 import { useAuthStore } from '../stores/auth.js'
 import {
   ROW_HEIGHT_MAX, ROW_HEIGHT_MIN, useGalleryLayout
@@ -154,12 +155,32 @@ watch(stacked, () => {
   store.applyFilterFromQuery(route.query)
 })
 
+// Select mode lasts for one set of results. Esc ends it (see escapeAction),
+// and so does showing other pictures. Leaving the gallery turns it off but
+// keeps the selection, which a post's editor offers to add ("Add N
+// selected"); the gallery starts again with nothing selected.
+function onKeyDown (ev) {
+  const action = escapeAction(ev, { selecting: sel.isSelectMode, viewerOpen: modal.isOpen })
+  if (!action) return
+  ev.preventDefault()
+  if (action === 'blur') ev.target.blur()
+  else sel.exitSelectMode()
+}
+
 // The URL query is the single source of truth for filters. Apply it on
 // mount and on any query change (filter bar pushes, back button, deep-link).
-onMounted(() => store.applyFilterFromQuery(route.query))
+onMounted(() => {
+  sel.clear()
+  document.addEventListener('keydown', onKeyDown)
+  store.applyFilterFromQuery(route.query)
+})
+onUnmounted(() => {
+  document.removeEventListener('keydown', onKeyDown)
+  sel.isSelectMode = false
+})
 
 watch(() => route.query, (q) => {
-  sel.clear()  // result set changed — selected ids are no longer valid
+  sel.exitSelectMode()  // other pictures: the selected ids no longer apply
   store.applyFilterFromQuery(q)
 })
 

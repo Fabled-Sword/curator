@@ -98,6 +98,8 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/0
       SECRET_KEY: ${SECRET_KEY:-dev_secret_key_not_for_production_change_me}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
     volumes:
       # media/ holds content/ (the library) and import/ (where new files
       # arrive). One mount lets an import hard-link a file into the library

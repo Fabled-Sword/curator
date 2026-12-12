@@ -7,6 +7,7 @@
     </SettingsSection>
     <SettingsSection title="GPU agent" hint="The desktop agent, its failures, and catching up on unprocessed pictures.">
       <GpuAgentCard />
+      <TextReadingCard />
       <GpuTriageCard />
       <MLBackfillCard />
     </SettingsSection>
@@ -19,6 +20,7 @@ import GpuAgentCard from './GpuAgentCard.vue'
 import GpuTriageCard from './GpuTriageCard.vue'
 import MLBackfillCard from './MLBackfillCard.vue'
 import SettingsSection from './SettingsSection.vue'
+import TextReadingCard from './TextReadingCard.vue'
 import VideoEmbeddingCard from './VideoEmbeddingCard.vue'
 
 useQueuePolling()

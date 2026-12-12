@@ -1,16 +1,25 @@
 import io
 
 import imagehash
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from backend.app.utils.phash import (
+    DETAIL_MAX_SPOT,
+    DETAIL_MAX_TILE_DIFF,
+    DETAIL_SIDE,
     aspect_matches,
     compute_phash,
+    detail_diff,
+    detail_print,
+    detail_spot,
     find_similar,
     fingerprint,
     fingerprints_match,
+    prints,
+    same_picture,
     video_aspect_matches,
 )
+from tests.doubles import comic_page
 
 
 def _img(color, size=(64, 64)):
@@ -113,6 +122,43 @@ def test_fingerprints_match_is_false_when_either_side_is_missing():
     assert not fingerprints_match(None, None)
 
 
+# --- The detail measurement: lettering ----------------------------------
+
+def _jpeg(im: Image.Image, quality: int = 90) -> Image.Image:
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=quality)
+    buf.seek(0)
+    return Image.open(buf).convert("RGB")
+
+
+def test_the_fingerprint_cannot_tell_a_page_from_its_translation():
+    # At 64 px the bubble's words blur to the same grey in either language,
+    # which is why the detail measurement exists.
+    english = comic_page("WHERE ARE\nYOU GOING?")
+    german = comic_page("WOHIN GEHST\nDU DENN?")
+    assert fingerprints_match(fingerprint(english), fingerprint(german))
+
+
+def test_the_detail_tells_a_translated_page_from_a_rescale():
+    english = comic_page("WHERE ARE\nYOU GOING?")
+    german = comic_page("WOHIN GEHST\nDU DENN?")
+    rescale = _jpeg(english.resize((600, 850), Image.LANCZOS))
+    same = detail_diff(detail_print(english), detail_print(rescale))
+    translated = detail_diff(detail_print(english), detail_print(german))
+    assert same is not None and translated is not None
+    assert translated > 4 * same, (same, translated)
+
+
+def test_a_detail_print_is_never_enlarged():
+    assert detail_print(_split("v", 300)).size == (300, 300)
+    assert max(detail_print(comic_page("A")).size) == DETAIL_SIDE
+
+
+def test_detail_diff_is_none_when_either_side_is_missing():
+    assert detail_diff(detail_print(_split("v")), None) is None
+    assert detail_diff(None, None) is None
+
+
 def test_find_similar_confirm_can_veto_a_hash_and_aspect_match():
     h = compute_phash(_img((123, 50, 7)))
     cand = [(h, 400, 400, 9)]
@@ -168,3 +214,61 @@ def test_video_aspect_matches_lets_unknown_dimensions_through():
     assert video_aspect_matches(1920, 1080, 1280, 720)
     assert video_aspect_matches(None, None, 1280, 720)
     assert not video_aspect_matches(1920, 1080, 1080, 1080)
+
+
+def test_a_rescale_is_the_same_picture_and_a_translation_is_not():
+    english = comic_page("WHERE ARE\nYOU GOING?")
+    german = comic_page("WOHIN GEHST\nDU DENN?")
+    rescale = _jpeg(english.resize((600, 850), Image.LANCZOS))
+    assert same_picture(prints(english), prints(rescale))
+    assert not same_picture(prints(english), prints(german))
+    assert not same_picture(prints(english), None)
+
+
+def test_a_small_edit_to_a_large_picture_is_not_the_same_picture():
+    """A mark a few pixels across, once the page is read at DETAIL_SIDE, fills
+    part of one 32 px square and stays under DETAIL_MAX_TILE_DIFF; it is the
+    one square that stands out, so the spot measurement keeps the two apart."""
+    page = comic_page("WHERE ARE\nYOU GOING?")
+    edited = page.copy()
+    # 12 px across on a flat shaded area: about 7 px at the 1024 px read,
+    # inside one 16 px square.
+    ImageDraw.Draw(edited).ellipse((326, 990, 338, 1002), fill=(255, 255, 255))
+    a, b = prints(page), prints(edited)
+    assert detail_diff(a.detail, b.detail) <= DETAIL_MAX_TILE_DIFF
+    assert detail_spot(a.detail, b.detail) > DETAIL_MAX_SPOT
+    assert not same_picture(a, b)
+
+
+def test_a_rescale_stands_out_nowhere():
+    page = comic_page("WHERE ARE\nYOU GOING?")
+    rescale = _jpeg(page.resize((600, 850), Image.LANCZOS))
+    spot = detail_spot(prints(page).detail, prints(rescale).detail)
+    assert spot is not None and spot <= DETAIL_MAX_SPOT
+    assert detail_spot(prints(page).detail, None) is None
+
+
+def _gif(frames: list[Image.Image]) -> Image.Image:
+    """An animated GIF of `frames`, opened. Grey frames go in exactly as they
+    are: a GIF holds 256 levels of grey without dithering."""
+    grey = [f.convert("L") for f in frames]
+    buf = io.BytesIO()
+    grey[0].save(buf, "GIF", save_all=True, append_images=grey[1:], duration=100)
+    buf.seek(0)
+    return Image.open(buf)
+
+
+def test_an_animation_is_never_the_same_picture_as_its_first_frame():
+    """An animation whose first frame is a still, at a smaller size, is kept
+    beside the still; two copies of one animation are still one picture."""
+    still = comic_page("WHERE ARE\nYOU GOING?")
+    first = still.resize((600, 850), Image.LANCZOS)
+    later = comic_page("WOHIN GEHST\nDU DENN?").resize((600, 850), Image.LANCZOS)
+    animation = _gif([first, later])
+    assert animation.is_animated
+    assert prints(animation).animated and not prints(still).animated
+    # The first frame alone matches the still: only the animation sets them apart.
+    assert same_picture(prints(animation)._replace(animated=False), prints(still))
+    assert not same_picture(prints(animation), prints(still))
+    assert not same_picture(prints(still), prints(animation))
+    assert same_picture(prints(animation), prints(_gif([first, later])))

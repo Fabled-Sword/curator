@@ -44,7 +44,14 @@ def _resolve(spec: str) -> str | None:
             r.raise_for_status()
             dest.write_bytes(r.content)
         return str(dest)
-    return spec                                         # ultralytics builtin name
+    if "/" in spec:                                     # a local weights file
+        return spec
+    # An ultralytics builtin name (yolo11n.pt): ultralytics downloads it to
+    # the path it is given, so give it one on the model volume. A bare name
+    # would download into the working directory, which the agent's user cannot
+    # write and which a restart empties.
+    _CACHE.mkdir(parents=True, exist_ok=True)
+    return str(_CACHE / spec)
 
 
 def _iou(a, b) -> float:

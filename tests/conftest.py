@@ -220,10 +220,11 @@ def _redis_markers(monkeypatch):
     re-extract and integrity-verify chains, and the import scan's lock. The
     integration lane has a real Redis and reuses ids after each truncate, so a
     marker left by one test would change what the next one does. Each test gets
-    its own in-memory store."""
+    its own in-memory store. The locks all go through
+    services.redis_client.single_flight, which looks the client up there."""
     fake = InMemoryRedis()
     monkeypatch.setattr("backend.app.tasks._chain.app_redis", lambda: fake)
-    monkeypatch.setattr("backend.app.tasks.scan.app_redis", lambda: fake)
+    monkeypatch.setattr("backend.app.services.redis_client.app_redis", lambda: fake)
     return fake
 
 

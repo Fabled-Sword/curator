@@ -21,8 +21,9 @@
       <SingleColorAuditCard />
     </SettingsSection>
 
-    <SettingsSection title="Duplicates & leftovers" hint="Duplicate videos, stray post records, orphaned attachments and unimported downloads." grid>
+    <SettingsSection title="Duplicates & leftovers" hint="Smaller copies, duplicate videos, stray post records, orphaned attachments and unimported downloads." grid>
       <PostMaintenanceCard />
+      <SmallerCopiesCard />
       <VideoDedupCard />
       <AttachmentReclaimCard />
       <LibraryImportCard />
@@ -42,6 +43,7 @@
 import { useQueuePolling } from '../../composables/useQueuePolling.js'
 import MinDimensionCard from '../cleanup/MinDimensionCard.vue'
 import SingleColorAuditCard from '../cleanup/SingleColorAuditCard.vue'
+import SmallerCopiesCard from '../cleanup/SmallerCopiesCard.vue'
 import TransparencyAuditCard from '../cleanup/TransparencyAuditCard.vue'
 import ArchiveReextractCard from './ArchiveReextractCard.vue'
 import AttachmentReclaimCard from './AttachmentReclaimCard.vue'

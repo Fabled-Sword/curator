@@ -117,9 +117,10 @@ def test_backup_db_strips_sqlalchemy_psycopg_driver(tmp_path, fake_subprocess):
 
 
 def test_backup_db_uses_compressed_custom_format(tmp_path, fake_subprocess):
-    # -Fc → pg_restore-loadable, compressed dump.
+    # -Fc → pg_restore-loadable, compressed dump (only the off-site one is uncompressed).
     backup_service.backup_db(db_url="postgresql://u@h/d", backups_dir=tmp_path / "backups")
     assert "-Fc" in fake_subprocess[0]
+    assert "--compress=0" not in fake_subprocess[0]
 
 
 def test_backup_db_strips_asyncpg_driver(tmp_path, fake_subprocess):
@@ -404,6 +405,8 @@ def test_a_dump_streams_to_the_bucket_in_parts_with_nothing_kept_here(offsite, m
     assert result["key"] == upload.key
     assert (result["bucket"], result["size_bytes"], result["parts"]) == ("curator", 10, 3)
     assert dump.cmd[0] == "nice" and "pg_dump" in dump.cmd and "-Fc" in dump.cmd
+    # Uncompressed, so the bucket owner's deduplicating copy sends only what changed.
+    assert "--compress=0" in dump.cmd
     assert "-f" not in dump.cmd                  # stdout, not a file
     assert dump.cmd[-1] == "postgresql://u:p@h/d"
     assert f"--snapshot={_Snapshot.id}" in dump.cmd

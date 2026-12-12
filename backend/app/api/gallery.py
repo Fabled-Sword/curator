@@ -140,6 +140,9 @@ def parse_filters(args=None):
     date_to = _parse_date(args.get("date_to"))
     if date_to is not None:
         date_to += timedelta(days=1)  # inclusive of the date_to calendar day
+    # Words read in the picture (services/ml/picture_text): every word must
+    # appear in its text.
+    words = " ".join((args.get("words") or "").split())[:200] or None
     filters = {
         "tag_ids": tag_ids, "post_id": post_id, "artist_id": artist_id,
         "media_type": media_type,
@@ -149,6 +152,7 @@ def parse_filters(args=None):
         "date_from": date_from, "date_to": date_to,
         "include_hidden": include_hidden,
         "collection_id": collection_id,
+        "words": words,
     }
     return filters, sort
 

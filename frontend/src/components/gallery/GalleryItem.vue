@@ -100,13 +100,14 @@ const members = computed(() => (
   props.image.stack_ids?.length ? props.image.stack_ids : [props.image.id]
 ))
 const stackSize = computed(() => members.value.length)
-// Copies the artist posted again in other posts, folded under this tile.
+// Copies the artist posted in other posts (a repost, a translation), folded
+// under this tile.
 const versions = computed(() => props.image.variant_ids?.length || 0)
 const stackTitle = computed(() => {
   const own = stackSize.value - versions.value
   const head = `${own} ${own === 1 ? 'picture' : 'pictures'} in this post`
   if (!versions.value) return head
-  return `${head}, and ${versions.value} ${versions.value === 1 ? 'copy' : 'copies'} posted again later`
+  return `${head}, and ${versions.value} ${versions.value === 1 ? 'copy' : 'copies'} from other posts`
 })
 const selected = computed(() => members.value.every(id => sel.isSelected(id)))
 const orderNum = computed(() => sel.order.indexOf(members.value[0]) + 1)

@@ -53,8 +53,8 @@ from ..utils.paths import (
 from ..utils.phash import (
     compute_phash,
     find_similar,
-    fingerprint_path,
-    fingerprints_match,
+    prints_path,
+    same_picture,
     video_aspect_matches,
 )
 from ..utils.place import Placement, place_file
@@ -334,24 +334,29 @@ class Importer:
         overwriting a kept file, so an unanswerable question must not read
         as "yes".
 
-        Both sides' fingerprints are computed lazily and cached, so an
-        import that matches nothing costs no I/O at all and an archive
-        member that keeps hitting the same candidate pays for it once.
+        "The same picture" is `same_picture`: the whole-picture fingerprint
+        and the detail measurement, which sees a page's lettering, so a
+        translated page is kept beside the original rather than dropped or
+        replaced by it.
+
+        Both sides' prints are computed lazily and cached, so an import that
+        matches nothing costs no I/O at all and an archive member that keeps
+        hitting the same candidate pays for it once.
         """
-        new_fp: list = []
-        cand_fps: dict[int, object] = {}
+        new_prints: list = []
+        cand_prints: dict[int, object] = {}
 
         def confirm(candidate_id: int) -> bool:
-            if not new_fp:
-                new_fp.append(fingerprint_path(source))
-            if new_fp[0] is None:
+            if not new_prints:
+                new_prints.append(prints_path(source))
+            if new_prints[0] is None:
                 return False
-            if candidate_id not in cand_fps:
+            if candidate_id not in cand_prints:
                 rec = self.session.get(ImageRecord, candidate_id)
-                cand_fps[candidate_id] = (
-                    fingerprint_path(Path(rec.path)) if rec and rec.path else None
+                cand_prints[candidate_id] = (
+                    prints_path(Path(rec.path)) if rec and rec.path else None
                 )
-            return fingerprints_match(new_fp[0], cand_fps[candidate_id])
+            return same_picture(new_prints[0], cand_prints[candidate_id])
 
         return confirm
 

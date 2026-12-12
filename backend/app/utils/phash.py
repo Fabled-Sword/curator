@@ -27,8 +27,11 @@ runs three gates, cheapest first:
      rescale; the video near-dup path tests the same ratio
      (`video_aspect_matches`).
   3. A pixel-level confirm on the candidate's actual file, supplied by the
-     caller (the importer opens the files; this module stays I/O-free apart
-     from `fingerprint_path`).
+     caller (the importer opens the files with `prints_path` and compares
+     them with `same_picture`): a 64 px fingerprint for the picture as a
+     whole, then the detail measurements for a change in one region, such
+     as the lettering of a translated page or a changed face. An animation and a still are never
+     the same picture, however alike the animation's first frame is.
 
 Because the confirm is what ACCEPTS a match, the threshold can stay
 generous enough to tolerate a re-encode without putting variants at risk.
@@ -40,8 +43,10 @@ which the operator can see and delete; too loose deletes artwork that only
 a re-walk of the source can bring back.
 """
 
+from typing import NamedTuple
+
 import imagehash
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 HASH_SIZE = 16
 
@@ -67,6 +72,41 @@ FINGERPRINT_SIZE = 64
 FINGERPRINT_MAX_MEAN_DIFF = 6.0
 FINGERPRINT_CHANGED_LEVEL = 64
 FINGERPRINT_MAX_CHANGED_FRACTION = 0.02
+
+# The fingerprint cannot see lettering: at 64 px a speech bubble's words blur
+# to the same grey in any language, so a page and its translation pass gate 3
+# as one picture at two sizes. The detail measurement compares the two
+# pictures again at up to DETAIL_SIDE px on the long side (the smaller
+# picture's own size when that is less, since enlarging it would blur its
+# edges and read as a difference), cut into DETAIL_TILE-px squares. A rescale
+# differs a little in every square; a translated page differs a lot in the
+# squares that hold its words. So the measurement is the mean difference of
+# the most different square. Both sides are softened by DETAIL_BLUR px first,
+# so that resampling and JPEG noise on a sharp edge do not count as a change.
+DETAIL_SIDE = 1024
+DETAIL_TILE = 32
+DETAIL_BLUR = 1.0
+# The most a square may differ for two files to be one picture. Measured on a
+# library's own copy groups (backend/app/scripts/dedup_calibrate.py): a page
+# against a rescale of it (5314×8000 against 1196×1800, 620×827 against
+# 525×700) landed at 0–9; a page against its translation at 34–88, though the
+# fingerprint matched every one of those pairs; same-size copies that differ
+# in any visible way at 11 and over.
+DETAIL_MAX_TILE_DIFF = 10.0
+# A small edit in a large picture (a changed face, one altered detail) can
+# cover only part of one 32 px square once the picture is read at
+# DETAIL_SIDE, and averages out below DETAIL_MAX_TILE_DIFF. So the same
+# difference is also cut into DETAIL_SPOT_TILE squares, and the spot
+# measurement is how far the most different one stands above the square at
+# DETAIL_SPOT_PERCENTILE. A rescale's or re-encode's difference is spread
+# over the whole picture, so its worst square stays close to the others; an
+# edit stands out alone. Measured on 871 near copies import had dropped: 687
+# rescales (two sizes of one picture) landed at 0–10, and four variants
+# checked by eye at 15–24. Same-size pairs that differ in one spot (a page
+# re-posted with a small change) landed at 12–22.
+DETAIL_SPOT_TILE = 16
+DETAIL_SPOT_PERCENTILE = 0.99
+DETAIL_MAX_SPOT = 12.0
 
 
 def _seek_first_frame(pil_image) -> None:
@@ -139,14 +179,138 @@ def fingerprint(pil_image):
         return None
 
 
-def fingerprint_path(path) -> Image.Image | None:
-    """`fingerprint` for a file on disk. None if it cannot be read — which
-    the gate treats as "not a duplicate"."""
+def detail_print(pil_image):
+    """An opened PIL image in grayscale at up to DETAIL_SIDE px on its long
+    side, never enlarged, for `detail_diff`. A detached image, or None on any
+    failure."""
     try:
-        with Image.open(path) as im:
-            return fingerprint(im)
+        _seek_first_frame(pil_image)
+        small = pil_image.convert("L")
+        small.thumbnail((DETAIL_SIDE, DETAIL_SIDE), Image.LANCZOS)
+        return small
     except Exception:
         return None
+
+
+def _difference(a, b) -> Image.Image:
+    """The per-pixel difference of two detail prints, after the larger is
+    brought to the smaller's size and both are softened by DETAIL_BLUR."""
+    if a.size[0] * a.size[1] > b.size[0] * b.size[1]:
+        a, b = b, a
+    b = b.resize(a.size, Image.LANCZOS)
+    soften = ImageFilter.GaussianBlur(DETAIL_BLUR)
+    return ImageChops.difference(a.filter(soften), b.filter(soften))
+
+
+def _squares(diff: Image.Image, tile: int) -> Image.Image:
+    """`diff` cut into `tile`-px squares: BOX resampling averages each block
+    of pixels into one, so every pixel of the result is one square's mean
+    difference."""
+    cols = max(1, diff.size[0] // tile)
+    rows = max(1, diff.size[1] // tile)
+    return diff.resize((cols, rows), Image.BOX)
+
+
+def _worst(squares: Image.Image) -> float:
+    return float(squares.getextrema()[1])
+
+
+def _spot(squares: Image.Image) -> float:
+    """How far the most different square stands above the square at
+    DETAIL_SPOT_PERCENTILE of them."""
+    counts = squares.histogram()
+    rank = min(sum(counts) - 1, int(sum(counts) * DETAIL_SPOT_PERCENTILE))
+    seen = 0
+    for level, count in enumerate(counts):
+        seen += count
+        if seen > rank:
+            return _worst(squares) - level
+    return 0.0
+
+
+def detail_diff(a, b) -> float | None:
+    """The mean absolute difference (0–255) of the most different
+    DETAIL_TILE square between two detail prints. None if either is missing
+    or the comparison fails.
+
+    Lettering in another language lands high on this, where the whole-picture
+    fingerprint averages it away; a rescale of the same picture lands low."""
+    if a is None or b is None:
+        return None
+    try:
+        return _worst(_squares(_difference(a, b), DETAIL_TILE))
+    except Exception:
+        return None
+
+
+def detail_spot(a, b) -> float | None:
+    """How far the most different DETAIL_SPOT_TILE square between two detail
+    prints stands above nearly all the others (see DETAIL_MAX_SPOT). None if
+    either is missing or the comparison fails.
+
+    A small edit, such as a changed face in a large picture, lands high on
+    this, where a 32 px square averages it away; a rescale, whose difference
+    is spread over the whole picture, lands low."""
+    if a is None or b is None:
+        return None
+    try:
+        return _spot(_squares(_difference(a, b), DETAIL_SPOT_TILE))
+    except Exception:
+        return None
+
+
+class Prints(NamedTuple):
+    """What gate 3 compares of one picture: its fingerprint and its detail
+    print, made from one read of the file, and whether the file is an
+    animation. Both prints of an animation are of its first frame."""
+
+    fingerprint: Image.Image
+    detail: Image.Image
+    animated: bool = False
+
+
+def prints(pil_image) -> Prints | None:
+    """Gate 3's prints of an opened PIL image, or None if either cannot be
+    made."""
+    fp, detail = fingerprint(pil_image), detail_print(pil_image)
+    if fp is None or detail is None:
+        return None
+    return Prints(fp, detail, bool(getattr(pil_image, "is_animated", False)))
+
+
+def prints_path(path) -> Prints | None:
+    """`prints` for a file on disk; None if it cannot be read."""
+    try:
+        with Image.open(path) as im:
+            return prints(im)
+    except Exception:
+        return None
+
+
+def same_picture(a: Prints | None, b: Prints | None) -> bool:
+    """Gate 3: True when two files are one picture, at the same size or
+    another: both are stills or both are animations, the fingerprints match,
+    no DETAIL_TILE square differs by more than DETAIL_MAX_TILE_DIFF, and no
+    DETAIL_SPOT_TILE square stands out from the rest by more than
+    DETAIL_MAX_SPOT. False on any failure.
+
+    The prints of an animation are of its first frame, which is often a
+    still the artist also posted on its own, so an animation and a still are
+    never the same picture: either side would lose the other."""
+    if a is None or b is None:
+        return False
+    if a.animated != b.animated:
+        return False
+    if not fingerprints_match(a.fingerprint, b.fingerprint):
+        return False
+    try:
+        diff = _difference(a.detail, b.detail)
+        return (
+            _worst(_squares(diff, DETAIL_TILE)) <= DETAIL_MAX_TILE_DIFF
+            and _spot(_squares(diff, DETAIL_SPOT_TILE)) <= DETAIL_MAX_SPOT
+        )
+    except Exception:
+        return False
 
 
 def fingerprint_diff(

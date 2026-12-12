@@ -46,6 +46,11 @@ yarn-error.log*
 /postgres_data/
 /redis_data/
 
+# Local working files: scripts and data copied out to run by hand on another
+# machine (a GPU desktop, say). Never committed, and kept out of every image
+# build context by .dockerignore.
+/local/
+
 # IDE / OS
 .vscode/
 .idea/

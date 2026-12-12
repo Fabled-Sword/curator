@@ -17,27 +17,9 @@ from backend.app.tasks.ml import (
     prune_presentation_reviews,
     scheduled_presentation_auto_apply,
 )
+from tests.doubles import bound_session_factory as _sf
 
 pytestmark = pytest.mark.integration
-
-
-class _Ctx:
-    def __init__(self, s):
-        self.s = s
-
-    def __enter__(self):
-        return self.s
-
-    def __exit__(self, *a):
-        return False
-
-
-def _sf(db_sync):
-    class _SM:
-        def __call__(self):
-            return _Ctx(db_sync)
-
-    return _SM()
 
 
 def _img(db, sha, emb=None):

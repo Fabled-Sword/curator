@@ -50,15 +50,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.app.utils.phash import (  # noqa: E402
     ASPECT_TOL,
+    DETAIL_MAX_TILE_DIFF,
     FINGERPRINT_MAX_CHANGED_FRACTION,
     FINGERPRINT_MAX_MEAN_DIFF,
     HASH_SIZE,
     aspect_matches,
     compute_phash,
+    detail_diff,
     find_similar,
-    fingerprint,
     fingerprint_diff,
-    fingerprints_match,
+    prints,
+    same_picture,
 )
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
@@ -73,19 +75,19 @@ class Shot:
         self.phash = None
         self.width = 0
         self.height = 0
-        self.fingerprint = None
+        self.prints = None
         self.error = None
         try:
             with Image.open(path) as im:
                 self.width, self.height = im.size
                 self.phash = compute_phash(im)
-                self.fingerprint = fingerprint(im)
+                self.prints = prints(im)
         except Exception as exc:
             self.error = str(exc)
 
     @property
     def ok(self) -> bool:
-        return self.phash is not None and self.fingerprint is not None
+        return self.phash is not None and self.prints is not None
 
     @property
     def label(self) -> str:
@@ -111,7 +113,7 @@ def verdict(a: Shot, b: Shot, threshold: int) -> tuple[str, str]:
         a.phash, a.width, a.height,
         [(b.phash, b.width, b.height, 1)],
         threshold,
-        confirm=lambda _: fingerprints_match(a.fingerprint, b.fingerprint),
+        confirm=lambda _: same_picture(a.prints, b.prints),
     )
     if rel == "larger_exists":
         return ("DROP", f"{a.path.name} dropped; {b.path.name} kept (>= in both)")
@@ -151,7 +153,8 @@ def main() -> int:
     print(f"hash_size={HASH_SIZE} ({HASH_SIZE * HASH_SIZE} bits)  "
           f"threshold={args.threshold}  aspect_tol={ASPECT_TOL}")
     print(f"pixel limits: mean <= {FINGERPRINT_MAX_MEAN_DIFF}, "
-          f"changed <= {FINGERPRINT_MAX_CHANGED_FRACTION:.1%}\n")
+          f"changed <= {FINGERPRINT_MAX_CHANGED_FRACTION:.1%}, "
+          f"detail <= {DETAIL_MAX_TILE_DIFF}\n")
 
     shots = [Shot(f) for f in files]
     for s in shots:
@@ -162,7 +165,7 @@ def main() -> int:
         print("Not enough readable images.", file=sys.stderr)
         return 2
 
-    print(f"{'verdict':<10} {'dist':>5} {'mean':>7} {'changed':>8}  pair")
+    print(f"{'verdict':<10} {'dist':>5} {'mean':>7} {'changed':>8} {'detail':>7}  pair")
     print("-" * 78)
     counts: dict[str, int] = {}
     rows = []
@@ -170,16 +173,18 @@ def main() -> int:
         v, why = verdict(a, b, args.threshold)
         counts[v] = counts.get(v, 0) + 1
         dist = imagehash.hex_to_hash(a.phash) - imagehash.hex_to_hash(b.phash)
-        measured = fingerprint_diff(a.fingerprint, b.fingerprint)
+        measured = fingerprint_diff(a.prints.fingerprint, b.prints.fingerprint)
         mean, changed = measured if measured else (float("nan"), float("nan"))
-        rows.append((v, dist, mean, changed, a, b, why))
+        detail = detail_diff(a.prints.detail, b.prints.detail)
+        rows.append((v, dist, mean, changed, float("nan") if detail is None else detail,
+                     a, b, why))
 
     # Closest pairs first: the interesting decisions are the near-misses at
     # both limits, not the obvious strangers at the bottom of the list.
-    for v, dist, mean, changed, a, b, why in sorted(rows, key=lambda r: r[1]):
-        print(f"{v:<10} {dist:>5} {mean:>7.2f} {changed:>7.2%}  "
+    for v, dist, mean, changed, detail, a, b, why in sorted(rows, key=lambda r: r[1]):
+        print(f"{v:<10} {dist:>5} {mean:>7.2f} {changed:>7.2%} {detail:>7.1f}  "
               f"{a.label} vs {b.label}")
-        print(f"{'':<10} {'':>5} {'':>7} {'':>8}  -> {why}")
+        print(f"{'':<10} {'':>5} {'':>7} {'':>8} {'':>7}  -> {why}")
 
     print("\n" + "  ".join(f"{k}: {n}" for k, n in sorted(counts.items())))
     print(

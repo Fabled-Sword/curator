@@ -2,6 +2,19 @@ import { defineStore } from 'pinia'
 import { toast } from '../utils/toast.js'
 import { ref, computed } from 'vue'
 import { useApi } from '../composables/useApi.js'
+import { isTextEntry } from '../utils/textEntry.js'
+
+// What Esc does in the gallery: 'exit' ends select mode; 'blur' only takes
+// focus out of a text field (the Bulk Edit panel's searches), so a stray Esc
+// there does not throw the selection away; null leaves the key alone. Esc
+// belongs to the picture viewer while it is open, and to an open menu or
+// dialog when pressed inside one.
+export function escapeAction (ev, { selecting, viewerOpen }) {
+  if (ev.key !== 'Escape' || !selecting || viewerOpen || ev.defaultPrevented) return null
+  if (ev.target?.closest?.('.v-overlay__content')) return null
+  if (isTextEntry(ev.target)) return 'blur'
+  return 'exit'
+}
 
 export const useGallerySelectionStore = defineStore('gallerySelection', () => {
   const api = useApi()

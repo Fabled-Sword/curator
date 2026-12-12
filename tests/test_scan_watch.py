@@ -175,6 +175,44 @@ def test_a_sidecar_that_arrives_after_its_file_refreshes_it(db_sync, folder, mon
     assert _queued(db_sync, second) == [(str(media), True)]
 
 
+def test_a_skipped_file_is_read_again_only_when_the_file_changes(db_sync, folder):
+    """A subscription check rewrites the sidecars of the posts it revisits.
+    That alone leaves a skipped file where it is; new bytes read it again."""
+    media = folder / "artist" / "patreon" / "post" / "01_a.jpg"
+    _img(media)
+    _sidecar(media, category="patreon", id="1", title="First title")
+    _finish(db_sync, watch_import_folder.run()["batch_id"], status="skipped")
+
+    _sidecar(media, category="patreon", id="1", title="First title")
+    _touch_later(media.parent / f"{media.name}.json")
+    assert watch_import_folder.run() == {"batch_id": None}
+
+    _touch_later(media)
+    again = watch_import_folder.run()["batch_id"]
+    assert _queued(db_sync, again) == [(str(media), True)]
+
+
+def test_a_reread_imports_every_skipped_file_again_as_new(db_sync, folder):
+    imported = folder / "artist" / "patreon" / "post" / "01_a.jpg"
+    skipped = folder / "artist" / "patreon" / "post" / "02_b.jpg"
+    for media in (imported, skipped):
+        _img(media)
+        _sidecar(media, category="patreon", id="1")
+    first = watch_import_folder.run()["batch_id"]
+    _finish(db_sync, first)
+    db_sync.execute(
+        ImportTask.__table__.update()
+        .where(ImportTask.source_path == str(skipped))
+        .values(status="skipped")
+    )
+    db_sync.commit()
+
+    batch_id = scan_directory.run(triggered_by="manual", mode="reread")
+
+    assert db_sync.get(ImportBatch, batch_id).scan_mode == "reread"
+    assert _queued(db_sync, batch_id) == [(str(skipped), False)]
+
+
 def test_a_rewritten_post_record_is_read_again(db_sync, folder):
     record = folder / "artist" / "patreon" / "post" / "_post.json"
     record.parent.mkdir(parents=True)

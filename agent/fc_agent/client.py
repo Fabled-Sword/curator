@@ -7,7 +7,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from . import accel
+from . import accel, gpumem
 
 
 class FcClient:
@@ -79,6 +79,7 @@ class FcClient:
         body = {
             "agent_id": self.agent_id, "batch_size": batch_size,
             "accel": accel.summary(), "tasks": list(tasks),
+            "vram": gpumem.summary(),
         }
         if family:
             body["family"] = family
@@ -107,6 +108,14 @@ class FcClient:
             "job_id": job_id, "models": models, "guesses": guesses,
         })
 
+    def submit_text(self, job_id: int, reader: str, model: str, lines: list[dict],
+                    seconds: float) -> dict:
+        """Post a 'text' or 'text_ja' job's lines, each {text, score?, box}."""
+        return self._submit("/api/gpu/jobs/submit_text", {
+            "job_id": job_id, "reader": reader, "model": model,
+            "lines": lines, "seconds": seconds,
+        })
+
     def submit_heads(self, job_id: int, heads: list[dict]) -> dict:
         """Post a 'heads' job's head-box CCIP embeddings."""
         return self._submit("/api/gpu/jobs/submit_heads", {
@@ -115,7 +124,8 @@ class FcClient:
 
     def heartbeat(self, job_ids: list[int]) -> None:
         self._post_quiet(
-            "/api/gpu/jobs/heartbeat", {"job_ids": job_ids, "accel": accel.summary()},
+            "/api/gpu/jobs/heartbeat",
+            {"job_ids": job_ids, "accel": accel.summary(), "vram": gpumem.summary()},
         )
 
     def fail(self, job_id: int, error: str) -> None:

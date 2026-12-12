@@ -74,6 +74,32 @@ async def test_translation_min_confidence_default_and_patch(client):
 
 
 @pytest.mark.asyncio
+async def test_preferred_languages_are_an_ordered_list_of_codes(client, monkeypatch):
+    folds = []
+    monkeypatch.setattr(
+        "backend.app.tasks.admin.fold_variants_task.delay", lambda: folds.append(1),
+    )
+    body = await (await client.get("/api/settings/import")).get_json()
+    assert body["preferred_languages"] == []
+
+    # Codes keep their order, lose their region and case, and repeat once.
+    ok = await client.patch(
+        "/api/settings/import", json={"preferred_languages": ["EN", "ja", "en-GB", "zh-TW"]},
+    )
+    assert ok.status_code == 200
+    assert (await ok.get_json())["preferred_languages"] == ["en", "ja", "zh"]
+    # A new order re-runs the fold that picks each stack's lead; the same
+    # order saved again doesn't.
+    assert folds == [1]
+    await client.patch("/api/settings/import", json={"preferred_languages": ["en", "ja", "zh"]})
+    assert folds == [1]
+
+    for bad in ("en", [1], ["english"], ["e1"], [""], ["en"] * 11):
+        resp = await client.patch("/api/settings/import", json={"preferred_languages": bad})
+        assert resp.status_code == 400, bad
+
+
+@pytest.mark.asyncio
 async def test_translation_status_defaults(client):
     # Off + no URL → no network health call, healthy False.
     body = await (await client.get("/api/settings/translation/status")).get_json()

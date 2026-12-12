@@ -53,7 +53,31 @@ RUN pip3 install --no-cache-dir --no-deps -r /tmp/torch-torch.txt \
     && python3 -c "import torch, torchvision"
 COPY requirements.txt .
 RUN pip3 install --no-cache-dir -r requirements.txt
+# The text reader (fc_agent/ocr.py). RapidOCR is installed without its
+# declared dependencies because it asks for opencv-python-headless, and the
+# image already has opencv-python from ultralytics: both install the same cv2
+# package, and whichever lands second overwrites the other's files. Its other
+# dependencies are pure Python and installed on their own here. 3.x because
+# ocr.py uses RapidOCR 3's params keys and enums.
+RUN pip3 install --no-cache-dir --no-deps "rapidocr>=3.2,<4" \
+    && pip3 install --no-cache-dir pyclipper "shapely!=2.0.4" "omegaconf!=2.2.1" \
+        colorlog six pyyaml tqdm \
+    && python3 -c "import cv2, rapidocr"
+# The Japanese re-reader (fc_agent/manga.py). manga-ocr is installed without
+# its declared dependencies so pip cannot swap the cu130 torch for PyPI's;
+# what it imports beyond torch, transformers, numpy and pillow is installed
+# here: fugashi and unidic-lite are its tokenizer's word splitter and
+# dictionary, jaconv and loguru its text clean-up and logging. Its model is
+# not baked in: the agent downloads it on the first Japanese re-read.
+RUN pip3 install --no-cache-dir --no-deps "manga-ocr>=0.1.14,<0.2" \
+    && pip3 install --no-cache-dir fugashi unidic-lite jaconv loguru \
+    && python3 -c "import manga_ocr, fugashi, unidic_lite, torch; print(torch.__version__)"
 COPY fc_agent ./fc_agent
+# Starts as root, gives the model volume to PUID:PGID and runs the agent as
+# that user through setpriv (util-linux, in the base image).
+COPY entrypoint.sh ./
+RUN chmod +x entrypoint.sh && setpriv --version
+ENTRYPOINT ["./entrypoint.sh"]
 
 # imgutils ONNX models + the transformers SigLIP weights both cache here; mount
 # a volume to persist them across restarts (the SigLIP download is ~3.5 GB once).

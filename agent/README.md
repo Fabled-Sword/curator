@@ -89,9 +89,27 @@ installed `dghs-imgutils` (`pip show dghs-imgutils`) — see `fc_agent/models.py
   The `heads` job does the same for pictures whose region pass ran before
   heads were embedded.
 
+- Reading the text in pictures (`fc_agent/ocr.py`, the `text` job): PP-OCRv5's
+  server models through RapidOCR 3.x, which downloads them from ModelScope into
+  `/models/rapidocr` the first time a text job runs. They take about 6 GB of
+  GPU memory, so the agent unloads its other models before text jobs and back
+  again after. The job fails with "text reader not on the GPU" if onnxruntime
+  could not start its CUDA provider; the agent's page and FC's System view show
+  it as `ocr` beside `torch` and `onnx`. Text jobs exist only after you turn on
+  "Read the text in pictures" in FC's Settings → GPU & models.
+
+- Re-reading Japanese pages (`fc_agent/manga.py`, the `text_ja` job): manga-ocr
+  (`kha-white/manga-ocr-base`) reads each line PP-OCRv5 found on a page the
+  translation service named Japanese, from the boxes FC sends with the job.
+  The model (about 450 MB) downloads from Hugging Face into `/models` the
+  first time a `text_ja` job runs and takes about 0.8 GB of GPU memory, in the
+  same family as the text reader. It shows as `manga` in the accel report.
+  These jobs exist only after you also turn on "Re-read Japanese pages with
+  manga-ocr" under the text reading switch.
+
 - The agent's lease lists the jobs it runs beyond the standard passes (`names`,
-  `heads`). FC sends those jobs only to an agent that lists them, so an older
-  agent keeps working on everything else.
+  `heads`, `text`, `text_ja`). FC sends those jobs only to an agent that lists them, so an
+  older agent keeps working on everything else.
 
 If FC's matcher under/over-fires, tune the cosine threshold in
 `backend/app/services/ml/ccip.py` (`DEFAULT_SIM_THRESHOLD`) and use

@@ -21,6 +21,7 @@ from backend.app.models import (
 from backend.app.models.tag import image_tag
 from backend.app.services.importer import Importer, SkipReason
 from backend.app.services.thumbnailer import Thumbnailer
+from tests.doubles import comic_page
 
 pytestmark = pytest.mark.integration
 
@@ -72,6 +73,42 @@ def _write_split(path: Path, orient, size):
             if (x / w if orient == "v" else y / h) >= 0.5:
                 px[x, y] = 255
     im.convert("RGB").save(path)
+
+
+def _write_page(path: Path, words: str, size=(1200, 1700)):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    comic_page(words, size).save(path)
+
+
+def test_a_translated_page_is_kept_beside_the_original(importer, import_layout):
+    # The 64 px fingerprint sees the two as one picture; the lettering is what
+    # differs, and import keeps both.
+    import_root, _ = import_layout
+    _set_threshold(importer, 24)
+    english = import_root / "en.png"
+    _write_page(english, "WHERE ARE\nYOU GOING?")
+    r1 = importer.import_one(english)
+    german = import_root / "de.png"
+    _write_page(german, "WOHIN GEHST\nDU DENN?")
+    r2 = importer.import_one(german)
+    assert r1.status == "imported"
+    assert r2.status == "imported"
+    assert r2.image_id != r1.image_id
+
+
+def test_a_smaller_copy_of_a_page_is_still_dropped(importer, import_layout):
+    import_root, _ = import_layout
+    _set_threshold(importer, 24)
+    big = import_root / "big.png"
+    _write_page(big, "WHERE ARE\nYOU GOING?")
+    r1 = importer.import_one(big)
+    small = import_root / "small.png"
+    with Image.open(big) as im:
+        im.resize((600, 850), Image.LANCZOS).save(small)
+    r2 = importer.import_one(small)
+    assert r2.status == "skipped"
+    assert r2.skip_reason == SkipReason.duplicate_phash
+    assert r2.image_id == r1.image_id
 
 
 def test_non_similar_imports_with_phash(importer, import_layout):

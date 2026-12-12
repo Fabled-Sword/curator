@@ -101,8 +101,8 @@
     <section class="fc-artist-mgmt__sec">
       <h2 class="fc-h2">Translation</h2>
       <p class="fc-muted text-body-2 mb-3">
-        Re-translate every post by {{ overview.name }} through the current
-        Interpreter model — clears the stored translations and rebuilds them.
+        Re-translate every post by {{ overview.name }} through the translation
+        service's current model — clears the stored translations and rebuilds them.
         Use this after switching translation models to refresh just this artist.
       </p>
       <div class="d-flex align-center flex-wrap" style="gap: 10px;">
@@ -125,8 +125,8 @@
         <v-card-title class="fc-h2">Re-translate {{ overview.name }}?</v-card-title>
         <v-card-text class="text-body-2">
           Clears the stored translation for every post by
-          <strong>{{ overview.name }}</strong> and re-runs them through your
-          current Interpreter model. Unchanged text comes back from the cache
+          <strong>{{ overview.name }}</strong> and re-runs them through the
+          translation service's current model. Unchanged text comes back from the cache
           instantly. Runs in the background until done.
         </v-card-text>
         <v-card-actions>

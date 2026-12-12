@@ -29,6 +29,7 @@ Operator-requested 2026-05-28 (Layer 3).
 """
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,12 @@ from pathlib import Path
 
 VIDEO_PROBE_TIMEOUT_SECONDS = 60
 ARCHIVE_PROBE_TIMEOUT_SECONDS = 120
+# The rar integrity test's own limit, inside the probe's, so the size check and
+# listing before it still finish and a test that can't is skipped rather than
+# failing the archive.
+RAR_TEST_TIMEOUT_SECONDS = 90
+# `lsar -t` closes with "<passed> passed, <failed> failed."
+_LSAR_TALLY = re.compile(r"\d+ passed, (\d+) failed\.")
 # An archive whose contents add up to at most this is tested member by member
 # before extraction. Above it the test is skipped: it decompresses everything,
 # which on a multi-gigabyte pack outlasts the probe's timeout, and extraction's
@@ -316,7 +323,7 @@ def _inspect_archive(path: Path):
             locked = _encrypted(sum(bool(ri.needs_password()) for ri in files), len(files))
             if locked or not test:
                 return total, locked
-            return total, _tested(rf.testrar)
+        return total, _rar_tested(path)
     if fmt == "7z":
         import py7zr
 
@@ -338,11 +345,42 @@ def _inspect_archive(path: Path):
     return None, None
 
 
+def _rar_tested(path: Path) -> str | None:
+    """Test a rar archive in one `lsar -t` run: None when every file passes,
+    else what failed. rarfile's own test opens each file with a separate unar
+    run that reads the archive again, so a pack of a thousand pictures takes
+    many times longer than reading it once, and even a few hundred megabytes
+    outlast the probe's timeout. A test that
+    can't finish within RAR_TEST_TIMEOUT_SECONDS is skipped, as for an archive
+    over ARCHIVE_FULL_TEST_BYTES: extraction keeps only the files that come
+    out whole."""
+    try:
+        run = subprocess.run(
+            ["lsar", "-t", str(path)], capture_output=True, text=True,
+            timeout=RAR_TEST_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    return _lsar_failure(run.stdout + run.stderr)
+
+
+def _lsar_failure(output: str) -> str | None:
+    """What `lsar -t` output says failed: None when its closing tally reads
+    '<n> passed, 0 failed.', else the first file not marked OK, or the last
+    line it wrote when there is no tally (it could not read the archive)."""
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    tally = next((ln for ln in reversed(lines) if _LSAR_TALLY.fullmatch(ln)), None)
+    if tally is not None and _LSAR_TALLY.fullmatch(tally).group(1) == "0":
+        return None
+    bad = next((ln for ln in lines[1:] if ln != tally and not ln.endswith("... OK.")), None)
+    return (bad or (lines[-1] if lines else "lsar wrote nothing"))[:300]
+
+
 def _tested(test):
     """Run an archive library's integrity test. Its own result, or the error
     it raised as a short '(Type: message)' string: a member that won't
-    decompress raises from some libraries (rarfile, and zipfile on a truncated
-    member) rather than being reported."""
+    decompress raises from some libraries (zipfile on a truncated member)
+    rather than being reported."""
     try:
         return test()
     except Exception as exc:  # noqa: BLE001 — the damage is the answer

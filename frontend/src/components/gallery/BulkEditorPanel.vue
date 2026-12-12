@@ -2,7 +2,11 @@
   <aside class="fc-bulk-panel" :class="{ active: sel.isSelectMode }">
     <div class="fc-bulk-panel__head">
       <h3>Bulk Edit</h3>
-      <v-btn icon="mdi-close" variant="text" size="small" @click="sel.exitSelectMode()" />
+      <v-btn
+        icon="mdi-close" variant="text" size="small"
+        aria-label="Stop selecting" title="Stop selecting (Esc)"
+        @click="sel.exitSelectMode()"
+      />
     </div>
     <div class="fc-bulk-panel__stat">{{ sel.count }} image(s) selected</div>
 

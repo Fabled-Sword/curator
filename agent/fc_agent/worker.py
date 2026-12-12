@@ -37,7 +37,7 @@ import time
 import numpy as np
 import requests
 
-from . import hostmem, media, models, namers
+from . import gpumem, hostmem, manga, media, models, namers, ocr
 from .client import FcClient
 from .config import Config
 from .crops import crop_region
@@ -47,7 +47,7 @@ from .throttle import TokenBucket
 # The opt-in tasks this build runs. Curator sends jobs of an opt-in task only to
 # an agent whose lease lists it, so an older build never receives one it would
 # mishandle.
-OPT_IN_TASKS = ("names", "heads")
+OPT_IN_TASKS = ("names", "heads", "text", "text_ja")
 
 # Head crops: each head box the anatomy detector finds is cropped with a little
 # context around it and embedded with CCIP, so Curator can match a character by
@@ -80,15 +80,20 @@ IDLE_POLL_MAX_SECONDS = 900.0
 IDLE_UNLOAD_CHECK_INTERVAL = 30.0
 
 # One set of models in memory at a time. The picture work (detectors, SigLIP,
-# CCIP) and the name taggers (two large ONNX models) together fill a desktop
+# CCIP), the name taggers (two large ONNX models) and the text readers (about
+# 6 GB for PP-OCRv5, 0.8 GB more for manga-ocr) each fill much of a desktop
 # card, so the agent works through one family of jobs in a run: it leases one
-# family, and a consumer that meets the other family's job first waits for
-# the jobs in flight to finish, then unloads the loaded set. While on the
-# names family it looks for picture work this often, so a new picture's own
-# jobs wait at most this long behind a library-wide names run.
+# family, and a consumer that meets
+# another family's job first waits for the jobs in flight to finish, then
+# unloads the loaded set. While on the names or text family it looks for
+# picture work this often, so a new picture's own jobs wait at most this long
+# behind a library-wide names or text run.
 PICTURES = "pictures"
 NAMES = "names"
-NAME_TASKS = ("names",)
+TEXT = "text"
+FAMILIES = (PICTURES, NAMES, TEXT)
+# The family of each task that is not picture work.
+FAMILY_OF_TASK = {"names": NAMES, "text": TEXT, "text_ja": TEXT}
 PICTURE_CHECK_SECONDS = 300.0
 
 # A job whose fetch dies transiently this many times IN ONE SESSION stops being
@@ -100,6 +105,16 @@ PICTURE_CHECK_SECONDS = 300.0
 # tombstone it WITH the real reason. A genuine curator outage is unaffected:
 # every job takes at most one strike per outage, and strikes clear on success.
 TRANSIENT_JOB_CAP = 3
+
+
+def brief(text: str, limit: int) -> str:
+    """`text` cut to `limit` characters, keeping its start and its end. Some
+    libraries (RapidOCR) put a whole traceback in an exception's message, and
+    the line that says what went wrong is the last one."""
+    if len(text) <= limit:
+        return text
+    head = limit // 4
+    return text[:head] + " … " + text[-(limit - head - 3):]
 
 
 def _is_transient(exc: requests.RequestException) -> bool:
@@ -125,6 +140,15 @@ def _transient_reason(exc: requests.RequestException) -> str:
     if resp is not None:
         return f"HTTP {resp.status_code}"
     return type(exc).__name__
+
+
+def vram_pause_reason(free_mb, reserve_mb: float, hold_seconds: float) -> str:
+    """Why the VRAM guard paused the agent, in words for the agent page, its
+    log and Fabled Curator's System view."""
+    minutes = max(1, round(hold_seconds / 60))
+    return (f"only {free_mb} MB of GPU memory free, under the {reserve_mb:g} MB kept for "
+            f"this computer's own apps; paused for at least {minutes} min and until "
+            "the memory is free again")
 
 
 def _ewma(prev: float | None, x: float, alpha: float) -> float:
@@ -183,7 +207,24 @@ VRAM_GROW_MAX = 0.82          # don't add a consumer past this VRAM (no reserve 
 # memory comes on top; it is shed as soon as free memory drops below the
 # reserve.
 VRAM_GROW_MARGIN_MB = 1024
-TPUT_ALPHA = 0.5              # throughput EWMA weight
+# The VRAM guard's first answer to free memory below the reserve, before it
+# pauses anything: the text reader's onnxruntime memory pools keep what the
+# largest pages took, and dropping the reader frees them (it reloads on the
+# next page in a few seconds and starts small again). At most this often, so a
+# page mix that needs more than the reserve allows does not reload the reader
+# on every page.
+READER_RELEASE_MIN_SECONDS = 120.0
+VRAM_CHECK_SECONDS = 2.0      # how often the VRAM guard reads the card
+# A job family the agent stops taking (its card cannot fit it, or its jobs
+# keep failing) is tried again after this long: memory frees up, and a fault
+# may have been fixed on the other side.
+SKIP_RETRY_SECONDS = 1800.0
+# This many jobs of one family failing in a row stops the agent taking that
+# family for SKIP_RETRY_SECONDS, with the last error as the reason: a fault
+# that fails every job (a model, the card, the agent itself) then costs ten
+# jobs, not the whole queue.
+FAILURE_RUN_LIMIT = 10
+TPUT_ALPHA = 0.5             # throughput EWMA weight
 TPUT_MARGIN = 0.08            # a consumer add must lift smoothed j/s by this to keep
 
 # Keep buffered-but-unprocessed leases alive: they hold curator leases while they
@@ -310,19 +351,41 @@ class Worker:
         # True once a names job has loaded the taggers, until they are unloaded.
         self._namers_loaded = False
         # The family the downloaders lease, the family whose models are loaded,
-        # and each family's jobs on the GPU now. See PICTURES / NAMES.
+        # and each family's jobs on the GPU now. See FAMILIES.
         self._family = PICTURES
         self._pictures_checked = time.monotonic()
         self._loaded_family: str | None = None
-        self._fam_active = {PICTURES: 0, NAMES: 0}
+        self._fam_active = dict.fromkeys(FAMILIES, 0)
         self._fam_cv = threading.Condition()
         # VRAM left free for the rest of the machine; 0 = none (whole card).
         self._vram_reserve_mb = max(0.0, cfg.vram_reserve_mb)
+        # When memory pressure last made the text reader give its pools back.
+        self._reader_released_at: float | None = None
+        # The VRAM guard (gpumem): every GPU session is capped at what the card
+        # can spare less the reserve, and the agent pauses, with its models
+        # unloaded, while the computer needs the memory back. Consumers start
+        # GPU work only while _vram_ok is set.
+        gpumem.RESERVE_MB = self._vram_reserve_mb
+        gpumem.patch_imgutils()
+        gpumem.cap_torch()
+        self._vram_guard = gpumem.Guard()
+        # Families the agent is not taking, with why: its card cannot run them
+        # within the memory it can spare, or their jobs kept failing. Not
+        # leased, and said on the agent page and to Fabled Curator. Each is
+        # tried again after SKIP_RETRY_SECONDS, or at once when the VRAM
+        # reserve changes.
+        self._skipped: dict[str, str] = {}
+        self._skip_until: dict[str, float] = {}
+        # Jobs of each family failed in a row, and the last error.
+        self._failure_run: dict[str, int] = {}
+        self._vram_ok = threading.Event()
+        self._vram_ok.set()
         # Monotonic time of the last GPU activity (a consumer finishing a job).
         # The idle monitor unloads the warm models once this goes stale by
         # cfg.idle_unload_seconds — see _idle_unload_loop.
         self._last_gpu_activity = time.monotonic()
         threading.Thread(target=self._idle_unload_loop, daemon=True).start()
+        threading.Thread(target=self._vram_guard_loop, daemon=True).start()
 
     # --- held-lease bookkeeping --------------------------------------------
     def _hold(self, job_ids) -> None:
@@ -363,8 +426,8 @@ class Worker:
         """Terminal job-fault path: count the error, log it, tell curator the job
         failed, and drop the lease. `verb` lets a caller say 'failed to decode'."""
         self._bump(errors=1)
-        log.warning("job %s (image %s) %s: %s", jid, image_id, verb, str(exc)[:200])
-        self.client.fail(jid, str(exc)[:500])
+        log.warning("job %s (image %s) %s: %s", jid, image_id, verb, brief(str(exc), 300))
+        self.client.fail(jid, brief(str(exc), 500))
         self._unhold(jid)
         self._forget_strikes(jid)
 
@@ -614,8 +677,17 @@ class Worker:
 
     def set_vram_reserve(self, mb: float):
         """Live-retune the VRAM left free for the rest of the machine; 0 = none.
-        The autoscaler reads it on its next sample."""
+        The autoscaler and the VRAM guard read it on their next sample; GPU
+        sessions opened from now on are capped by it, and torch at once."""
         self._vram_reserve_mb = max(0.0, float(mb))
+        gpumem.RESERVE_MB = self._vram_reserve_mb
+        gpumem.cap_torch()
+        if self._skipped:
+            log.info("VRAM reserve changed — trying the skipped %s jobs again",
+                     ", ".join(self._skipped))
+            self._skipped.clear()
+            self._skip_until.clear()
+            gpumem.GUARD["skipped"] = {}
         log.info("VRAM reserve set to %s",
                  "none (whole card)" if self._vram_reserve_mb <= 0
                  else f"{self._vram_reserve_mb:g} MB")
@@ -700,6 +772,10 @@ class Worker:
             "transient": self.transient,
             "bandwidth_limit_mb_s": round(self.throttle.rate / 1_048_576, 1),
             "vram_reserve_mb": round(self._vram_reserve_mb),
+            # The VRAM guard: {paused, free_mb, reserve_mb, reason, skipped}
+            # or None, and the text reader's tile size (smaller on a small card).
+            "vram_guard": gpumem.summary(),
+            "text_tile_px": ocr.read_side(),
             "family": self._family,                 # the family being leased
             "loaded_family": self._loaded_family,   # whose models are in memory
             "net_mb_s": round(self._net_mb_s, 1),       # observed aggregate rate
@@ -709,7 +785,7 @@ class Worker:
             # unload freed their VRAM) — a plain bool read, UI hint only.
             "models_loaded": (
                 self._embedder is not None or self._proposers is not None
-                or self._namers_loaded
+                or self._namers_loaded or ocr.loaded() or manga.loaded()
             ),
             # This process's own RAM and swap, {rss_mb, swap_mb} or None.
             "host_mem": hostmem.usage(),
@@ -817,30 +893,87 @@ class Worker:
 
     def _lease_next(self) -> list[dict]:
         """Lease a batch from the family being worked through. When it has no
-        jobs, try the other family and move to it. While on names, picture
-        work is looked for every PICTURE_CHECK_SECONDS and taken first."""
-        lease = self.client.lease
-        if (self._family == NAMES
+        jobs, try the others in FAMILIES order and move to the first that has
+        some. While on names or text, picture work is looked for every
+        PICTURE_CHECK_SECONDS and taken first."""
+        tasks = self._lease_tasks()
+
+        def lease(family):
+            if self._is_skipped(family):
+                return []
+            return self.client.lease(self.cfg.batch_size, tasks, family=family)
+
+        if (self._family != PICTURES
                 and time.monotonic() - self._pictures_checked >= PICTURE_CHECK_SECONDS):
             self._pictures_checked = time.monotonic()
-            jobs = lease(self.cfg.batch_size, OPT_IN_TASKS, family=PICTURES)
+            jobs = lease(PICTURES)
             if jobs:
                 self._set_family(PICTURES)
                 return jobs
-        jobs = lease(self.cfg.batch_size, OPT_IN_TASKS, family=self._family)
+        jobs = lease(self._family)
         if jobs:
             return jobs
-        other = NAMES if self._family == PICTURES else PICTURES
-        jobs = lease(self.cfg.batch_size, OPT_IN_TASKS, family=other)
-        if jobs:
-            self._set_family(other)
-        return jobs
+        for other in FAMILIES:
+            if other == self._family:
+                continue
+            jobs = lease(other)
+            if jobs:
+                self._set_family(other)
+                return jobs
+        return []
+
+    def _lease_tasks(self) -> tuple[str, ...]:
+        """The opt-in tasks to ask Curator for: all of them, less the tasks of
+        a family this card cannot run (see _skip_family)."""
+        return tuple(t for t in OPT_IN_TASKS if not self._is_skipped(FAMILY_OF_TASK.get(t)))
+
+    def _is_skipped(self, family: str | None) -> bool:
+        """Is `family` being skipped now? A skip whose time is up is dropped
+        here, so the family is tried again."""
+        if family not in self._skipped:
+            return False
+        if time.monotonic() < self._skip_until.get(family, float("inf")):
+            return True
+        self._skipped.pop(family, None)
+        self._skip_until.pop(family, None)
+        gpumem.GUARD["skipped"] = dict(self._skipped)
+        log.info("trying %s jobs again", family)
+        return False
+
+    def _skip_family(self, family: str, reason: str) -> None:
+        """Stop taking `family`'s jobs for SKIP_RETRY_SECONDS: this card cannot
+        run them within the GPU memory the computer can spare, or they keep
+        failing. Logged, shown on the agent page and sent to Fabled Curator,
+        whose System view says so. Their jobs stay queued."""
+        if family in self._skipped:
+            return
+        retry = time.monotonic() + SKIP_RETRY_SECONDS
+        at = time.strftime("%H:%M", time.localtime(time.time() + SKIP_RETRY_SECONDS))
+        self._skipped[family] = f"{reason}; trying again at {at}"
+        self._skip_until[family] = retry
+        gpumem.GUARD["skipped"] = dict(self._skipped)
+        log.warning("skipping %s jobs: %s. They stay queued; trying again at %s, "
+                    "or at once when the VRAM reserve changes.", family, reason, at)
+
+    def _job_failed(self, family: str, exc: Exception) -> None:
+        """Count a failed job of `family`; FAILURE_RUN_LIMIT in a row skips
+        the family, with the error as the reason."""
+        run = self._failure_run.get(family, 0) + 1
+        self._failure_run[family] = run
+        if run >= FAILURE_RUN_LIMIT:
+            self._failure_run[family] = 0
+            self._skip_family(
+                family, f"{run} {family} jobs in a row failed: {brief(str(exc), 160)}",
+            )
+
+    def _job_done(self, family: str) -> None:
+        self._failure_run[family] = 0
 
     def _set_family(self, family: str) -> None:
         if self._family != family:
             log.info("switching to %s jobs", family)
             self._family = family
-            if family == NAMES:
+            if family != PICTURES:
                 self._pictures_checked = time.monotonic()
 
     def _put(self, item, stop_evt: threading.Event) -> bool:
@@ -915,7 +1048,17 @@ class Worker:
             job, frames = item
             if self._abort_if_stopped(job["job_id"], stop_evt):
                 continue
-            family = NAMES if (job.get("task") or "ccip") in NAME_TASKS else PICTURES
+            # Paused by the VRAM guard: hold the job (its lease is kept alive)
+            # until the computer's apps no longer need the memory.
+            while not self._vram_ok.wait(1.0):
+                if self._stopped(stop_evt):
+                    break
+            family = FAMILY_OF_TASK.get(job.get("task") or "ccip", PICTURES)
+            if self._is_skipped(family):
+                # Leased before the family was skipped: hand it back for a
+                # card that can run it.
+                self._release([job["job_id"]])
+                continue
             if not self._enter_family(family, stop_evt):
                 self._abort_if_stopped(job["job_id"], stop_evt)
                 continue
@@ -923,6 +1066,7 @@ class Worker:
             try:
                 if self._consume(job, frames, stop_evt):
                     self._bump(processed=1)
+                    self._job_done(family)
             finally:
                 self._bump(active=-1)
                 self._leave_family(family)
@@ -932,15 +1076,15 @@ class Worker:
 
     def _enter_family(self, family: str, stop_evt: threading.Event) -> bool:
         """Make `family` the loaded set before a job of it runs: wait for the
-        other family's jobs in flight to finish, then unload its models.
+        other families' jobs in flight to finish, then unload the loaded set.
         False when stopped while waiting."""
-        other = NAMES if family == PICTURES else PICTURES
         with self._fam_cv:
-            while self._fam_active[other] > 0:
+            while any(n > 0 for f, n in self._fam_active.items() if f != family):
                 if self._stopped(stop_evt):
                     return False
                 self._fam_cv.wait(0.5)
-            if self._loaded_family == other:
+            other = self._loaded_family
+            if other is not None and other != family:
                 if self._unload_family(other):
                     log.info("unloaded the %s models to make room for %s jobs",
                              other, family)
@@ -1011,9 +1155,9 @@ class Worker:
 
     def _unload_family(self, family: str) -> bool:
         """Release one family's GPU-resident models: the pictures family's
-        SigLIP embedder, YOLO proposers and imgutils CCIP/person sessions, or
-        the names family's taggers. They reload lazily on the next job of that
-        family. Callers make sure none of that family's jobs is running.
+        SigLIP embedder, YOLO proposers and imgutils CCIP/person sessions, the
+        names family's taggers, or the text family's reader. They reload lazily
+        on the next job of that family. Callers make sure none of that family's jobs is running.
         Returns True if anything was released."""
         released = False
         if family == PICTURES:
@@ -1029,9 +1173,12 @@ class Worker:
                     self._proposers_sig = None
                     released = True
             released = models.unload_cached() or released
-        elif self._namers_loaded:
+        elif family == NAMES and self._namers_loaded:
             self._namers_loaded = False
             released = namers.unload() or released
+        elif family == TEXT:
+            released = ocr.unload() or released
+            released = manga.unload() or released
         if released:
             try:
                 import torch
@@ -1046,6 +1193,80 @@ class Worker:
             hostmem.trim()
         return released
 
+    def _release_reader_pools(self) -> bool:
+        """Free the text reader's GPU memory pools when the text family holds
+        the card, at most once per READER_RELEASE_MIN_SECONDS. A page being
+        read keeps its engine until it finishes; the next page loads a fresh
+        one. True when the reader was released."""
+        now = time.monotonic()
+        last = self._reader_released_at
+        if last is not None and now - last < READER_RELEASE_MIN_SECONDS:
+            return False
+        if self._loaded_family != TEXT or not ocr.loaded():
+            return False
+        self._reader_released_at = now
+        return ocr.unload()
+
+    def _vram_guard_loop(self) -> None:
+        """Keep the agent from taking GPU memory the computer's own apps need
+        (see gpumem). Every VRAM_CHECK_SECONDS, with free memory below the
+        reserve: first give back what can be given without stopping; if that
+        is not enough, pause — consumers start no GPU work, and once nothing
+        is in flight every model is unloaded — and say so in the log, on the
+        agent page and to Fabled Curator; resume once the memory is back."""
+        while True:
+            time.sleep(VRAM_CHECK_SECONDS)
+            try:
+                self._vram_guard_check()
+            except Exception:   # noqa: BLE001 — the guard must outlive any one bad check
+                log.exception("VRAM guard: check failed; trying again in %gs",
+                              VRAM_CHECK_SECONDS)
+
+    def _vram_guard_check(self) -> None:
+        """One look at the card by the VRAM guard (see _vram_guard_loop)."""
+        from . import gpu as gpumod
+
+        g = gpumod.read_gpu() if self._running else None
+        free = None
+        if g and g.get("mem_total_mb"):
+            free = g["mem_total_mb"] - (g.get("mem_used_mb") or 0)
+        if not self._running and not self._vram_guard.paused:
+            return
+        reserve = self._vram_reserve_mb
+        action = self._vram_guard.step(free, reserve, time.monotonic())
+        gpumem.GUARD.update(
+            paused=self._vram_guard.paused, free_mb=free,
+            reserve_mb=round(reserve),
+            reason=vram_pause_reason(free, reserve, self._vram_guard.hold)
+            if self._vram_guard.paused else None,
+        )
+        if action == "release":
+            if self._release_vram():
+                log.info("VRAM: %s MB free, below the %g MB reserve — gave back "
+                         "the memory the agent was holding unused", free, reserve)
+        elif action == "pause":
+            self._vram_ok.clear()
+            log.warning("VRAM guard: paused — %s", gpumem.GUARD["reason"])
+        elif action == "resume":
+            self._vram_ok.set()
+            log.info("VRAM guard: resumed (%s MB free, reserve %g MB)", free, reserve)
+        if self._vram_guard.paused and self._unload_models():
+            log.info("VRAM guard: unloaded every model while paused")
+
+    def _release_vram(self) -> bool:
+        """Give back GPU memory the agent holds but is not using: the text
+        reader's pools (it reloads on the next page) and torch's cache.
+        True when anything was released."""
+        released = self._release_reader_pools()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                released = True
+        except Exception:   # noqa: BLE001 — torch absent / CPU-only → nothing to free
+            pass
+        return released
+
     def _unload_models(self) -> bool:
         """Release every GPU-resident model so an idle agent hands its VRAM
         back instead of squatting on the card; the idle monitor calls this
@@ -1053,8 +1274,9 @@ class Worker:
         with self._fam_cv:
             if any(self._fam_active.values()):
                 return False
-            released = self._unload_family(PICTURES)
-            released = self._unload_family(NAMES) or released
+            released = False
+            for family in FAMILIES:
+                released = self._unload_family(family) or released
             self._loaded_family = None
         return released
 
@@ -1072,7 +1294,8 @@ class Worker:
         while True:
             time.sleep(IDLE_UNLOAD_CHECK_INTERVAL)
             if (self._loaded_family is None and self._embedder is None
-                    and self._proposers is None and not self._namers_loaded):
+                    and self._proposers is None and not self._namers_loaded
+                    and not ocr.loaded() and not manga.loaded()):
                 continue                       # nothing loaded → nothing to free
             if self._active != 0 or not self._buffer.empty():
                 continue                       # work in flight → keep them warm
@@ -1145,6 +1368,38 @@ class Worker:
                     return False
                 with self._timed("submit"):
                     self.client.submit_names(jid, ran, guesses)
+                self._unhold(jid)
+                self._forget_strikes(jid)
+                return True
+
+            # 'text' = the words in a still picture, each line with its box, read
+            # by PP-OCRv5 (see ocr.py). A video's first frame stands for it,
+            # though Curator queues text jobs for stills only.
+            if task == "text":
+                try:
+                    with self._timed("gpu"):
+                        model, lines, seconds = ocr.read(frames[0][1])
+                except ocr.DoesNotFit as exc:
+                    self._skip_family(TEXT, str(exc))
+                    self._release([jid])
+                    return False
+                if self._abort_if_stopped(jid, stop_evt):
+                    return False
+                with self._timed("submit"):
+                    self.client.submit_text(jid, ocr.READER, model, lines, seconds)
+                self._unhold(jid)
+                self._forget_strikes(jid)
+                return True
+
+            # 'text_ja' = a Japanese page's lines re-read by manga-ocr (see
+            # manga.py), from the boxes PP-OCRv5 found, which the server sent.
+            if task == "text_ja":
+                with self._timed("gpu"):
+                    model, lines, seconds = manga.read(frames[0][1], job.get("boxes") or [])
+                if self._abort_if_stopped(jid, stop_evt):
+                    return False
+                with self._timed("submit"):
+                    self.client.submit_text(jid, manga.READER, model, lines, seconds)
                 self._unhold(jid)
                 self._forget_strikes(jid)
                 return True
@@ -1317,6 +1572,7 @@ class Worker:
             return False
         except Exception as exc:   # noqa: BLE001 — a genuine job fault: report it
             self._fail(jid, job.get("image_id"), exc)
+            self._job_failed(FAMILY_OF_TASK.get(job.get("task") or "ccip", PICTURES), exc)
             return False
 
     # --- autoscaler --------------------------------------------------------
@@ -1395,6 +1651,7 @@ class Worker:
                 tick = 0
                 con_grew = False
                 continue
+            # With one consumer, memory pressure is the VRAM guard's to handle.
 
             tick += 1
             if tick < SAMPLES_PER_DECISION:

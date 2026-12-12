@@ -13,8 +13,9 @@
       <AliasTable />
     </SettingsSection>
 
-    <SettingsSection title="Posts" hint="Translation and Discord grouping.">
+    <SettingsSection title="Posts" hint="Translation, preferred languages and Discord grouping.">
       <TranslationCard />
+      <PreferredLanguagesCard />
       <DiscordGroupingCard />
     </SettingsSection>
 
@@ -33,6 +34,7 @@ import AliasTable from './AliasTable.vue'
 import CropProposersCard from './CropProposersCard.vue'
 import DiscordGroupingCard from './DiscordGroupingCard.vue'
 import HeadsCard from './HeadsCard.vue'
+import PreferredLanguagesCard from './PreferredLanguagesCard.vue'
 import SearchByDescriptionCard from './SearchByDescriptionCard.vue'
 import SeriesSettingsCard from './SeriesSettingsCard.vue'
 import SettingsSection from './SettingsSection.vue'

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
-import { useGallerySelectionStore } from '../src/stores/gallerySelection.js'
+import { escapeAction, useGallerySelectionStore } from '../src/stores/gallerySelection.js'
 import { stubFetch } from './support/stubFetch.js'
 
 describe('gallerySelection store', () => {
@@ -49,5 +49,37 @@ describe('gallerySelection store', () => {
     stubFetch(() => ({ status: 200, body: { tags: [{ id: 7, name: 'x', kind: 'general' }] } }))
     await s.loadCommonTags()
     expect(s.commonTags).toEqual([{ id: 7, name: 'x', kind: 'general' }])
+  })
+})
+
+// A keydown as escapeAction reads it: the key, whether something already
+// handled it, and the element it came from.
+function key (k, target = {}, defaultPrevented = false) {
+  return { key: k, defaultPrevented, target: { closest: () => null, ...target } }
+}
+const selecting = { selecting: true, viewerOpen: false }
+
+describe('Esc in the gallery while selecting', () => {
+  it('ends select mode from the page', () => {
+    expect(escapeAction(key('Escape', { tagName: 'DIV' }), selecting)).toBe('exit')
+  })
+
+  it('only leaves a text field first, so the selection survives a stray Esc', () => {
+    expect(escapeAction(key('Escape', { tagName: 'INPUT' }), selecting)).toBe('blur')
+  })
+
+  it('leaves Esc to an open menu or dialog it was pressed in', () => {
+    const inMenu = key('Escape', { tagName: 'DIV', closest: (s) => (s === '.v-overlay__content' ? {} : null) })
+    expect(escapeAction(inMenu, selecting)).toBe(null)
+  })
+
+  it('leaves Esc to the picture viewer, and to a handler that already took it', () => {
+    expect(escapeAction(key('Escape'), { selecting: true, viewerOpen: true })).toBe(null)
+    expect(escapeAction(key('Escape', {}, true), selecting)).toBe(null)
+  })
+
+  it('does nothing when not selecting, or for another key', () => {
+    expect(escapeAction(key('Escape'), { selecting: false, viewerOpen: false })).toBe(null)
+    expect(escapeAction(key('Enter'), selecting)).toBe(null)
   })
 })

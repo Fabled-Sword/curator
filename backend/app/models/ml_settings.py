@@ -341,6 +341,33 @@ class MLSettings(Base):
         Boolean, nullable=False, default=True,
         server_default="true",
     )
+    # Reading the text in pictures: the GPU agent reads the words in every
+    # still picture (speech bubbles, captions, signs) and stores them in
+    # picture_text. Off by default because turning it on makes the agent
+    # download its text-reading models and spend a few GB of its GPU memory
+    # on them; nothing is queued for the agent while it is off.
+    text_reading_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        server_default="false",
+    )
+    # Re-read Japanese pages with manga-ocr, which reads Japanese comic
+    # lettering more truly than PP-OCRv5. Its own switch because its model is
+    # its own download (about 450 MB) and takes about 0.8 GB more of the
+    # agent's GPU memory. It acts only while text reading is on, on pictures
+    # the translation service has named Japanese.
+    text_reading_japanese_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        server_default="false",
+    )
+    # Read the text in pictures with the translation service as well, on its
+    # CPU instead of the agent's GPU. Its own switch, independent of the
+    # agent's: its reading is stored beside the agent's to be compared before
+    # the agent's text reading is retired. Off by default because the library
+    # takes days of the service's CPU to read once.
+    text_reading_interpreter_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False,
+        server_default="false",
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

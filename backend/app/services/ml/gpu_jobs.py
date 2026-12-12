@@ -41,13 +41,15 @@ PENDING_POISON_CAP = 10
 # Tasks an agent receives only when its lease lists them, and only after every
 # other pending job. An agent build without the task's own branch would run it
 # as an empty region pass, so a build that does not ask for one never gets it.
-OPT_IN_TASKS = ("names", "heads")
+OPT_IN_TASKS = ("names", "heads", "text", "text_ja")
 
-# The tasks the anime taggers run. An agent that keeps one set of models in
-# memory at a time leases by family: "names" (these) or "pictures" (every
-# other task, which runs the detectors, SigLIP and CCIP).
-NAME_TASKS = ("names",)
-FAMILIES = ("pictures", "names")
+# An agent that keeps one set of models in memory at a time leases by family.
+# Each family but "pictures" runs its own large models: "names" the anime
+# taggers, "text" the text readers (PP-OCRv5, and manga-ocr for Japanese
+# pages). "pictures" is every other task, which runs the detectors, SigLIP and
+# CCIP.
+FAMILY_TASKS = {"names": ("names",), "text": ("text", "text_ja")}
+FAMILIES = ("pictures", *FAMILY_TASKS)
 
 
 def error_dedupe_statements():
@@ -170,8 +172,8 @@ class GpuJobService:
         """Claim up to batch_size pending (or expired-leased) jobs for `token`.
         `tasks` lists the opt-in tasks (OPT_IN_TASKS) this agent runs; jobs of
         any other opt-in task stay queued for an agent that does. `family`
-        ("pictures" or "names", see FAMILIES) limits the batch to one family's
-        tasks; None leases from both.
+        (one of FAMILIES) limits the batch to one family's tasks; None leases
+        from all of them.
 
         Two phases so each hits a partial index (0070) and stays O(batch) no
         matter how many done/error rows have accumulated: the pending pool is the
@@ -193,11 +195,12 @@ class GpuJobService:
             )
 
         opted = [t for t in OPT_IN_TASKS if t in set(tasks)]
-        if family == "names":
-            opted = [t for t in opted if t in NAME_TASKS]
+        own_family = [t for ts in FAMILY_TASKS.values() for t in ts]
+        if family in FAMILY_TASKS:
+            opted = [t for t in opted if t in FAMILY_TASKS[family]]
         elif family == "pictures":
-            opted = [t for t in opted if t not in NAME_TASKS]
-        base = None if family == "names" else GpuJob.task.not_in(OPT_IN_TASKS)
+            opted = [t for t in opted if t not in own_family]
+        base = None if family in FAMILY_TASKS else GpuJob.task.not_in(OPT_IN_TASKS)
         runnable = GpuJob.task.in_(opted) if base is None else or_(base, GpuJob.task.in_(opted))
         # A new picture's own work comes before the opt-in tasks, which are
         # queued for the whole library at once and would otherwise sit ahead

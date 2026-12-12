@@ -5,9 +5,31 @@ cares about. Fifteen modules re-typed the same builder, so a new NOT NULL column
 meant fifteen separate patches. The tests that need these rows import them from
 here, usually under their old local name (`make_image as _img`), so their call
 sites did not change.
+
+Picture files work the same way: `noise_picture` and `encoded_picture` build
+the bytes a test hands to code that opens pictures.
 """
 
+import io
+import random
+
+from PIL import Image
+
 from backend.app.models import ImageRecord, Tag, TagKind
+
+
+def noise_picture(mode: str, size: tuple[int, int], seed: int = 0) -> Image.Image:
+    """A picture of random pixels, the same for the same seed. It compresses
+    about as badly as a picture can, so its file size follows its pixel count."""
+    data = random.Random(seed).randbytes(size[0] * size[1] * len(mode))
+    return Image.frombytes(mode, size, data)
+
+
+def encoded_picture(img: Image.Image, fmt: str, **kw) -> bytes:
+    """`img` saved as a `fmt` file (PNG, JPEG, GIF…), as bytes."""
+    buf = io.BytesIO()
+    img.save(buf, fmt, **kw)
+    return buf.getvalue()
 
 
 def image_row(sha: str, emb=None, **overrides) -> ImageRecord:
@@ -45,3 +67,10 @@ def make_tag(db, name: str, **overrides) -> Tag:
     db.add(tag)
     db.flush()
     return tag
+
+
+async def agent_headers(client) -> dict:
+    """Request headers carrying a fresh GPU agent token, for tests that call
+    the agent's /api/gpu/jobs/* endpoints."""
+    token = (await (await client.post("/api/gpu/token/rotate")).get_json())["token"]
+    return {"Authorization": f"Bearer {token}"}

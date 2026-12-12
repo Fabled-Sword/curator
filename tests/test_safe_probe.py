@@ -176,6 +176,73 @@ def test_the_probe_reports_no_room_as_deferred(tmp_path, monkeypatch):
     assert (res.ok, res.deferred, res.crashed, res.reason) == (False, True, False, "no space")
 
 
+class _FakeRarMember:
+    file_size = 10
+
+    def is_dir(self):
+        return False
+
+    def needs_password(self):
+        return False
+
+
+class _FakeRar:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def infolist(self):
+        return [_FakeRarMember() for _ in range(3)]
+
+    def testrar(self):
+        raise AssertionError("the rar test reads the archive once, not file by file")
+
+
+def _a_rar(monkeypatch, lsar):
+    """An archive that reads as a three-file rar, with `lsar` standing in for
+    the subprocess run; returns the commands run."""
+    from backend.app.services import archive_extractor
+
+    monkeypatch.setattr(archive_extractor, "detect_archive_format", lambda _p: "rar")
+    monkeypatch.setattr(archive_extractor, "open_rar", lambda _p: _FakeRar())
+    ran = []
+
+    def _record(cmd, **_kw):
+        ran.append(cmd)
+        return lsar(cmd)
+    monkeypatch.setattr(safe_probe.subprocess, "run", _record)
+    return ran
+
+
+def test_a_rar_is_tested_in_one_run_of_lsar(tmp_path, monkeypatch):
+    import subprocess
+
+    out = "pack.rar: RAR\na.jpg... OK.\nb.jpg... OK.\nc.jpg... OK.\n3 passed, 0 failed.\n"
+    ran = _a_rar(monkeypatch, lambda cmd: subprocess.CompletedProcess(cmd, 0, out, ""))
+    assert safe_probe._inspect_archive(tmp_path / "pack.rar") == (30, None)
+    assert ran == [["lsar", "-t", str(tmp_path / "pack.rar")]]
+
+
+def test_a_rar_test_that_runs_out_of_time_is_skipped(tmp_path, monkeypatch):
+    import subprocess
+
+    def _slow(cmd):
+        raise subprocess.TimeoutExpired(cmd, safe_probe.RAR_TEST_TIMEOUT_SECONDS)
+    _a_rar(monkeypatch, _slow)
+    assert safe_probe._inspect_archive(tmp_path / "pack.rar") == (30, None)
+
+
+def test_lsar_output_names_the_file_that_failed():
+    assert safe_probe._lsar_failure("p.rar: RAR\na.jpg... OK.\n1 passed, 0 failed.\n") is None
+    failed = "p.rar: RAR\na.jpg... OK.\nb.jpg... Wrong checksum!\n1 passed, 1 failed.\n"
+    assert safe_probe._lsar_failure(failed) == "b.jpg... Wrong checksum!"
+    assert safe_probe._lsar_failure("p.rar: Couldn't open archive.\n") == (
+        "p.rar: Couldn't open archive."
+    )
+
+
 def test_probe_video_non_video_is_not_ok(tmp_path):
     """A text file is not a decodable video. Whether ffprobe is present
     (returncode != 0) or absent (OSError → 'unavailable'), the result is

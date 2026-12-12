@@ -29,6 +29,10 @@ services:
       FC_URL: ${FC_URL:?set FC_URL in .env (the address you open Curator at)}
       FC_TOKEN: ${FC_TOKEN:?set FC_TOKEN in .env (FC → GPU agent → Generate token)}
       CCIP_MODEL: ${CCIP_MODEL:-}
+      # The user and group the agent runs as; it gives its model volume to
+      # them on start. 0 runs as root.
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
       DETECTOR_LEVEL: ${DETECTOR_LEVEL:-m}
       BATCH_SIZE: ${BATCH_SIZE:-4}
       # Resume the worker automatically on container start (survive a reboot /
@@ -42,9 +46,12 @@ services:
       # agent can't saturate the desktop's network and wreck browsing — WiFi
       # especially. 0 = unlimited; tunable live in the control UI.
       BANDWIDTH_LIMIT_MB_S: ${BANDWIDTH_LIMIT_MB_S:-8}
-      # VRAM (MB) left free for the rest of this computer: the agent adds GPU
-      # work only while this much stays free. 0 = use the whole card (a
-      # dedicated GPU box). Tunable live in the control UI.
+      # VRAM (MB) left free for the rest of this computer. Each model the agent
+      # loads is capped at what the card has free less this, and when free
+      # memory drops below it (a game or a browser needs it) the agent pauses,
+      # unloads its models, and says so on its page and in Fabled Curator's
+      # System view, resuming once the memory is back. 0 = use the whole card
+      # (a dedicated GPU box). Tunable live in the control UI.
       VRAM_RESERVE_MB: ${VRAM_RESERVE_MB:-2048}
       # Crop embedder (SigLIP concept bag): float16 keeps VRAM low on a shared
       # desktop GPU; the model itself is announced by the server.
@@ -64,6 +71,8 @@ services:
     volumes:
       # Persist the downloaded ONNX models so restarts are fast.
       - fc-agent-models:/models
+    # Deliberate: plain compose's default (`no`) would leave the agent down
+    # after a reboot, and AUTO_START above relies on it coming back.
     restart: unless-stopped
     deploy:
       resources:

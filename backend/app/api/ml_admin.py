@@ -4,6 +4,7 @@ from quart import Blueprint, jsonify, request
 
 from ..extensions import get_session
 from ..models import MLSettings
+from ..services.ml import picture_text
 from ..services.ml.heads import AUTO_APPLY_THRESHOLD_MAX, AUTO_APPLY_THRESHOLD_MIN
 
 ml_admin_bp = Blueprint("ml_admin", __name__, url_prefix="/api/ml")
@@ -64,6 +65,15 @@ _EDITABLE = (
     "sidecar_hydrus_tags_enabled",
     # Search by description: the gallery offer, the search and its download.
     "describe_search_enabled",
+    # Reading the text in pictures on the GPU agent. Turning it on queues the
+    # library; turning it off takes back the jobs still waiting.
+    "text_reading_enabled",
+    # Re-reading Japanese pages with manga-ocr, its own download; on queues
+    # the pictures named Japanese, off takes back what is still waiting.
+    "text_reading_japanese_enabled",
+    # Reading the text in pictures with the translation service too, on its
+    # CPU; on starts the sweep, off stops it at its next chunk.
+    "text_reading_interpreter_enabled",
     *_DETECTOR_FIELDS,
 )
 
@@ -128,9 +138,27 @@ async def patch_settings():
         if err is not None:
             return jsonify({"error": err}), 400
 
+        interpreter_was = s.text_reading_interpreter_enabled
+        interpreter_now = bool(proposed["text_reading_interpreter_enabled"])
+        reading_was = s.text_reading_enabled
+        reading_now = bool(proposed["text_reading_enabled"])
+        japanese_was = reading_was and s.text_reading_japanese_enabled
+        japanese_now = reading_now and bool(proposed["text_reading_japanese_enabled"])
         for field in _EDITABLE:
             setattr(s, field, proposed[field])
+        if reading_was and not reading_now:
+            await session.execute(picture_text.unqueue_statement())
+        if japanese_was and not japanese_now:
+            await session.execute(picture_text.unqueue_japanese_statement())
         await session.commit()
+    if (reading_now and not reading_was) or (japanese_now and not japanese_was):
+        from ..tasks.gpu_queue import enqueue_text_reading
+
+        enqueue_text_reading.delay()
+    if interpreter_now and not interpreter_was:
+        from ..tasks.translation import read_pictures_with_interpreter
+
+        read_pictures_with_interpreter.delay()
     return await get_settings()
 
 
@@ -184,7 +212,8 @@ def _validate(p: dict) -> str | None:
         return "discord_group_resurface_cooldown_hours must be >= 0"
     for key in (
         "sidecar_post_tags_enabled", "sidecar_hydrus_tags_enabled",
-        "describe_search_enabled",
+        "describe_search_enabled", "text_reading_enabled",
+        "text_reading_japanese_enabled", "text_reading_interpreter_enabled",
     ):
         if not isinstance(p[key], bool):
             return f"{key} must be true or false"

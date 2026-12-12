@@ -10,27 +10,9 @@ from backend.app.tasks.translation import (
     retranslate_posts,
     translate_posts,
 )
+from tests.doubles import bound_session_factory as _sf
 
 pytestmark = pytest.mark.integration
-
-
-class _Ctx:
-    def __init__(self, s):
-        self.s = s
-
-    def __enter__(self):
-        return self.s
-
-    def __exit__(self, *a):
-        return False
-
-
-def _sf(db_sync):
-    class _SM:
-        def __call__(self):
-            return _Ctx(db_sync)
-
-    return _SM()
 
 
 def _artist(db, name="A", slug="a"):

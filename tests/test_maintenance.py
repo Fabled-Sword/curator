@@ -696,3 +696,28 @@ def test_recover_stranded_work_runs_every_sweep_even_when_one_fails(db_sync, mon
     assert counts["recover_stalled_import_batches"] == 0
     assert counts["recover_interrupted_tasks"] == 0
     assert len(counts) == 7
+
+
+def test_an_import_that_starts_clears_the_last_runs_error(db_sync, monkeypatch):
+    """A row the orphan sweep failed while its job was already with a worker
+    (or one retried) starts with no error and no end time, so the stale
+    message does not ride through to 'complete'."""
+    from backend.app.tasks import import_file
+
+    task = ImportTask(
+        batch_id=_make_batch(db_sync), source_path="/import/late.jpg", task_type="media",
+        status="failed", error="orphan pending/queued swept", finished_at=datetime.now(UTC),
+    )
+    db_sync.add(task)
+    db_sync.commit()
+    task_id = task.id
+    seen = {}
+
+    def _do_import(session, row, _id):
+        seen["state"] = (row.status, row.error, row.finished_at)
+        return {"status": "complete"}
+
+    monkeypatch.setattr(import_file, "_do_import", _do_import)
+    import_file._run_import_task(task_id)
+
+    assert seen["state"] == ("processing", None, None)

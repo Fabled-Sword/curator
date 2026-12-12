@@ -127,6 +127,45 @@ def enqueue_name_guesses(scope: str = "tagged") -> int:
     return len(rows)
 
 
+@celery.task(name="backend.app.tasks.gpu_queue.enqueue_text_reading")
+def enqueue_text_reading() -> int:
+    """Queue a 'text' job for every still picture that has never had one
+    (see services/ml/picture_text), while reading the text in pictures is
+    turned on; otherwise nothing. With Japanese re-reading on too, queue a
+    'text_ja' job for every picture the translation service has named
+    Japanese since. Returns the number queued. Runs hourly for new pictures
+    and new languages, and once when either switch is turned on."""
+    from ..models import GpuJob, ImportSettings, MLSettings
+    from ..services.ml.picture_text import (
+        TEXT_JA_TASK,
+        enqueue_statement,
+        japanese_candidates_statement,
+        trusted_japanese,
+    )
+
+    SessionLocal = _sync_session_factory()
+    with SessionLocal() as session:
+        ml = MLSettings.load_sync(session)
+        if not ml.text_reading_enabled:
+            return 0
+        rows = session.execute(enqueue_statement()).fetchall()
+        japanese = 0
+        if ml.text_reading_japanese_enabled:
+            floor = ImportSettings.load_sync(session).translation_min_confidence
+            for image_id, language, confidence in session.execute(
+                japanese_candidates_statement()
+            ):
+                if trusted_japanese(language, confidence, floor):
+                    session.add(GpuJob(
+                        image_record_id=image_id, task=TEXT_JA_TASK, status="pending",
+                    ))
+                    japanese += 1
+        session.commit()
+    if rows or japanese:
+        log.info("text reading: queued %d pictures, %d Japanese re-reads", len(rows), japanese)
+    return len(rows) + japanese
+
+
 @celery.task(name="backend.app.tasks.gpu_queue.enqueue_head_crops")
 def enqueue_head_crops() -> int:
     """Queue a 'heads' job for every still picture with a head box, no head

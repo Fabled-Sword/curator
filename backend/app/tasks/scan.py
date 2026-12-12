@@ -13,13 +13,12 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-import redis
 from sqlalchemy import select, update
 
 from ..celery_app import celery
 from ..models import ImportBatch, ImportSettings, ImportTask
 from ..services.archive_extractor import is_archive
-from ..services.redis_client import app_redis
+from ..services.redis_client import single_flight
 from ..utils.sidecar import find_sidecar, import_fingerprint, is_post_record
 from ..utils.sidecar_tags import is_hydrus_txt
 from ._sync_engine import sync_session_factory as _sync_session_factory
@@ -70,14 +69,37 @@ def _iter_import_files(import_root: Path):
         yield entry
 
 
-def _latest_fingerprints(session, statuses: list[str]) -> dict[str, str | None]:
-    """Each path's fingerprint on its newest task in one of `statuses`."""
-    return dict(session.execute(
-        select(ImportTask.source_path, ImportTask.fingerprint)
-        .where(ImportTask.status.in_(statuses))
-        .distinct(ImportTask.source_path)
-        .order_by(ImportTask.source_path, ImportTask.id.desc())
-    ).all())
+def _latest_outcomes(session, statuses: list[str]) -> dict[str, tuple[str | None, str]]:
+    """Each path's (fingerprint, status) on its newest task in one of `statuses`."""
+    return {
+        path: (fingerprint, status)
+        for path, fingerprint, status in session.execute(
+            select(ImportTask.source_path, ImportTask.fingerprint, ImportTask.status)
+            .where(ImportTask.status.in_(statuses))
+            .distinct(ImportTask.source_path)
+            .order_by(ImportTask.source_path, ImportTask.id.desc())
+        ).all()
+    }
+
+
+def _file_part(fingerprint: str) -> str:
+    """The file's own mtime and size from an `import_fingerprint`, without
+    its sidecar's."""
+    return ":".join(fingerprint.split(":", 2)[:2])
+
+
+def _unchanged(before: str, now: str | None, status: str) -> bool:
+    """Whether a path a quick scan has already read is left alone.
+
+    An imported path is read again when its file, sidecar or post record
+    changes, which updates the image it holds. A skipped path is read again
+    only when the file itself changes: a subscription check rewrites the
+    sidecar of every post it revisits, and no sidecar turns a skip (a copy of
+    a picture already held, a file the import filters reject) into an import.
+    The re-read scan mode reads skipped files again on request."""
+    if before == now:
+        return True
+    return status == "skipped" and now is not None and _file_part(before) == _file_part(now)
 
 
 def _task_type(entry: Path) -> str:
@@ -97,9 +119,10 @@ def _task_type(entry: Path) -> str:
 )
 def scan_directory(self, triggered_by: str = "manual",
                    mode: str = "quick") -> int | None:
-    """Walks the import root and creates ImportTasks. `mode` is 'quick'
-    or 'deep'; deep also enqueues a library-wide phash backfill and (via
-    Importer.deep) re-derives on already-imported files. Returns the
+    """Walks the import root and creates ImportTasks. `mode` is 'quick',
+    'deep' or 'reread'; deep also enqueues a library-wide phash backfill and
+    (via Importer.deep) re-derives on already-imported files, and reread
+    imports again every file whose last import was skipped. Returns the
     batch id, or None when another scan of the folder is running."""
     return scan_import_folder(triggered_by=triggered_by, mode=mode)
 
@@ -172,27 +195,10 @@ def run_import_cleanup(*, dry_run: bool) -> dict:
             return result
 
 
-@contextlib.contextmanager
 def _import_folder_lock(who: str):
     """Hold the import folder's lock for one scan or clean-up; yields False
-    when another holds it. When Redis can't be reached the work goes ahead
-    unlocked. The TTL frees the folder if a worker is killed holding it."""
-    try:
-        took = app_redis().set(_SCAN_LOCK, 1, nx=True, ex=_SCAN_TIME_LIMIT)
-    except redis.RedisError as exc:
-        log.warning("import-folder lock unavailable, %s runs without it: %s", who, exc)
-        took = True
-    if not took:
-        log.info("import-folder %s skipped: the folder is busy", who)
-        yield False
-        return
-    try:
-        yield True
-    finally:
-        try:
-            app_redis().delete(_SCAN_LOCK)
-        except redis.RedisError as exc:
-            log.warning("import-folder lock not released, it expires on its own: %s", exc)
+    when another holds it."""
+    return single_flight(_SCAN_LOCK, _SCAN_TIME_LIMIT, f"import-folder {who}")
 
 
 def scan_import_folder(*, triggered_by: str, mode: str) -> int | None:
@@ -233,15 +239,19 @@ def _scan_locked(*, triggered_by: str, mode: str) -> int | None:
         # deep: every path not in flight is queued again: deep scan exists
         #   to re-touch already-imported files (refresh sidecar metadata,
         #   fill NULL phash, fill NULL artist via Importer._deep_rederive).
+        #
+        # reread: only the paths whose last import was skipped, read as new
+        #   files, so a change to the import rules reaches files they turned
+        #   away before.
         in_flight = set(session.execute(
             select(ImportTask.source_path).where(
                 ImportTask.status.in_(["pending", "queued", "processing"]),
             )
         ).scalars().all())
-        done: dict[str, str | None] = {}
+        done: dict[str, tuple[str | None, str]] = {}
         if mode != "deep":
             done_statuses = ["complete", "skipped"] + (["failed"] if watch else [])
-            done = _latest_fingerprints(session, done_statuses)
+            done = _latest_outcomes(session, done_statuses)
 
         # Walk and enumerate.
         files_seen = 0
@@ -250,12 +260,19 @@ def _scan_locked(*, triggered_by: str, mode: str) -> int | None:
             entry_str = str(entry)
             if entry_str in in_flight:
                 continue
-            refresh = entry_str in done
-            if refresh and done[entry_str] is None:
-                continue
-            fingerprint = import_fingerprint(entry)
-            if refresh and done[entry_str] == fingerprint:
-                continue
+            before = done.get(entry_str)
+            if mode == "reread":
+                if before is None or before[1] != "skipped":
+                    continue
+                refresh = False
+                fingerprint = import_fingerprint(entry)
+            else:
+                refresh = before is not None
+                if refresh and before[0] is None:
+                    continue
+                fingerprint = import_fingerprint(entry)
+                if refresh and _unchanged(before[0], fingerprint, before[1]):
+                    continue
             # A post record is its own description; only files wait for one.
             if watch and not is_post_record(entry) and _waiting_for_sidecar(entry, now):
                 continue

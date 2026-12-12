@@ -1,6 +1,62 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# RUN AS AN ORDINARY USER, NOT ROOT.
+#
+# The container starts as root only to give Curator's folders to PUID:PGID
+# (default 1000:1000), then runs this script again as that user, and
+# everything below runs as it. Set them to the host user that should own the
+# library.
+#
+# The first start after upgrading an install that ran as root changes the
+# owner of every file in /config and /media/content that is not the user's
+# yet, so on a large library that start takes a while. /config/.owner records
+# that the walk finished, and later starts skip it; delete the file to walk
+# again, or change PUID/PGID, which walks too.
+#
+# /media/import is left as it is: it belongs to whatever hands files over, and
+# Curator only reads it. A file there owned by another user may be copied into
+# the library rather than hard-linked (the kernel's protected_hardlinks); give
+# PUID/PGID the downloader's ids to keep linking.
+#
+# When the owner cannot be changed (an NFS export that maps root to nobody, a
+# read-only mount), Curator says so and stays root rather than start as a user
+# that cannot write its own files. PUID=0 runs as root on purpose.
+give_folders() {
+  local owner="$1:$2"
+  chown "$owner" /config /media/content || return 1
+  if [ "$(cat /config/.owner 2>/dev/null)" = "$owner" ]; then
+    return 0
+  fi
+  echo "[entrypoint] Giving /config and /media/content to $owner (once; a large library takes a while)"
+  find /config /media/content \( ! -user "$1" -o ! -group "$2" \) \
+    -exec chown -h "$owner" {} + || return 1
+  printf '%s\n' "$owner" > /config/.owner && chown "$owner" /config/.owner
+}
+
+if [ "$(id -u)" = 0 ]; then
+  PUID="${PUID:-1000}"
+  PGID="${PGID:-1000}"
+  mkdir -p /media/content /media/import \
+    /config/thumbs /config/backups /config/secrets /config/cookies /config/models
+  if [ "$PUID" = 0 ]; then
+    echo "[entrypoint] PUID=0: running as root"
+  elif give_folders "$PUID" "$PGID"; then
+    # A home the user can write, and a name for tools that ask for one.
+    export HOME=/tmp/curator-home USER=curator LOGNAME=curator
+    mkdir -p "$HOME" && chown "$PUID:$PGID" "$HOME"
+    # The container's stdout and stderr belong to root. supervisord opens
+    # /dev/fd/1 again by name for each lane's output, which the user may do
+    # only once it owns them.
+    chown "$PUID:$PGID" /proc/self/fd/1 /proc/self/fd/2 2>/dev/null || true
+    exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups -- "$0" "$@"
+  else
+    echo "[entrypoint] WARNING: could not give /config and /media/content to" \
+      "$PUID:$PGID, so Curator is running as root. Give the host folders to" \
+      "that user, or set PUID and PGID to the user that owns them." >&2
+  fi
+fi
+
 # Defaults to the whole application (see the Dockerfile's CMD). Kept in step
 # with that CMD deliberately: they are two doors to the same decision, and a
 # disagreement between them would only show up as `docker run --entrypoint`

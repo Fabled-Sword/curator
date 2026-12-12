@@ -1,7 +1,8 @@
 """First-class backup/restore service for FC.
 
 The database dump (pg_dump), nightly via Beat when the setting is on. With an
-off-site destination set up, the dump streams straight to that bucket
+off-site destination set up, the dump streams straight to that bucket,
+uncompressed so a deduplicating copy of the bucket sends only what changed
 (backup_db_offsite), and images and attachments go there too (backup_media).
 Without one, the dump is written to the backups folder:
   fc_db_<ts>.dump                     — the dump (custom format)
@@ -44,10 +45,16 @@ _DB_SUBPROCESS_TIMEOUT_S = 1700            # ~28 min, under the 30-min DB soft l
 _KILL_REAP_GRACE_S = 10
 
 
-# Every database dump, local or off-site: custom format (-Fc, compressed and
-# restored with pg_restore), without ownership or grants so it loads into any
-# install.
+# Every database dump, local or off-site: custom format (-Fc, restored with
+# pg_restore), without ownership or grants so it loads into any install.
 _PG_DUMP = ["pg_dump", "--no-owner", "--no-acl", "-Fc"]
+# The off-site dump is written uncompressed. The bucket's owner copies it on
+# with a deduplicating backup tool (restic), which sends only the chunks it has
+# not seen before. A compressed dump differs from the night before throughout,
+# even when only a few rows changed, so every night would go out whole; an
+# uncompressed one matches the night before almost everywhere. The tool
+# compresses what it sends, so the copy still leaves compressed.
+_PG_DUMP_OFFSITE = [*_PG_DUMP, "--compress=0"]
 
 
 def table_counts(conn) -> dict[str, int]:
@@ -192,8 +199,8 @@ def backup_db(
     to persist into BackupRun. Raises on subprocess failure."""
     ts = _now_ts()
     out_dir = _backups_dir(backups_dir)
-    # Custom format (-Fc): compressed (much smaller on NFS) and restored with
-    # pg_restore. The .dump extension marks it as non-SQL. The BackupRun field
+    # Custom format (-Fc), compressed by default (much smaller on NFS), and
+    # restored with pg_restore. The .dump extension marks it as non-SQL. The BackupRun field
     # is still named sql_path — it's just "the db artifact path".
     sql_path = out_dir / f"fc_db_{ts}.dump"
     # Dump to LOCAL disk first, then move the finished file to the (NFS) backups
@@ -275,7 +282,7 @@ def _stream_dump(db_url: str, target, ts: str, limit_mbps: int | None, snapshot:
     deadline = time.monotonic() + _DB_SUBPROCESS_TIMEOUT_S
     with tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(
-            _gently([*_PG_DUMP, f"--snapshot={snapshot}", _libpq_url(db_url)]),
+            _gently([*_PG_DUMP_OFFSITE, f"--snapshot={snapshot}", _libpq_url(db_url)]),
             stdout=subprocess.PIPE, stderr=err,
         )
         upload = None

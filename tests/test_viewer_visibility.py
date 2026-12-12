@@ -20,6 +20,7 @@ from backend.app.models import (
     Artist,
     ImageProvenance,
     ImageRecord,
+    PictureText,
     Post,
     ReleasePost,
     ReleasePostImage,
@@ -442,3 +443,21 @@ async def test_similar_pictures_and_description_search_hold_only_what_a_viewer_c
 
     found = await gallery_service.GalleryService(db, uid).describe(_vec(0.0), limit=10)
     assert [i.id for i in found] == [start.id, far.id]
+
+
+@pytest.mark.asyncio
+async def test_a_words_search_finds_only_pictures_a_viewer_can_see(
+    client, client_as, db, library,
+):
+    ink, quiet = await _artist(db, "ink"), await _artist(db, "quiet")
+    seen = await _img(db, library, "seen", ink)
+    kept = await _img(db, library, "kept", ink, kept_from_viewers=True)
+    unreleased = await _img(db, library, "unreleased", quiet)
+    for pic in (seen, kept, unreleased):
+        db.add(PictureText(image_record_id=pic.id, reader="ppocr", model="m", text="SECRET WORD"))
+    await db.commit()
+    await _release(client, ink, [{"everyone": True}])
+
+    assert await _ids(client, "&words=secret") == {seen.id, kept.id, unreleased.id}
+    async with client_as("viewer") as viewer:
+        assert await _ids(viewer, "&words=secret") == {seen.id}

@@ -218,6 +218,20 @@ def make_celery() -> Celery:
                 "schedule": 3600.0,  # auto-feed NEW images; errored are
                 "args": ("ccip",),   # tombstoned — retry is the button only
             },
+            "enqueue-text-reading-hourly": {
+                "task": "backend.app.tasks.gpu_queue.enqueue_text_reading",
+                "schedule": 3600.0,  # new pictures; no-op while reading is off
+            },
+            "detect-picture-languages-hourly": {
+                "task": "backend.app.tasks.translation.detect_picture_languages",
+                "schedule": 3600.0,  # pictures read since; no-op unless text
+                # reading and translation are on. A backlog carries on by itself.
+            },
+            "read-pictures-with-interpreter-hourly": {
+                "task": "backend.app.tasks.translation.read_pictures_with_interpreter",
+                "schedule": 3600.0,  # new pictures; no-op while its switch is
+                # off. A backlog carries on by itself.
+            },
             "enqueue-siglip-backfill-daily": {
                 "task": "backend.app.tasks.gpu_queue.enqueue_gpu_backfill",
                 "schedule": 86400.0,  # drain the concept-crop back-catalogue

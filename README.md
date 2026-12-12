@@ -47,6 +47,13 @@ Then open <http://localhost:8080> and make the first account (see
 [First run](#first-run)). New art arrives through `./media/import`: point your
 downloader there (see [Importing](#importing)).
 
+Fabled Curator runs as user and group 1000, not root. If someone else should
+own `./config` and `./media/content` on the host, set `PUID` and `PGID` in `.env` to
+that user's `id -u` and `id -g`. It gives those folders to that user when it
+starts. `./media/import` is only read, so it keeps its owner. A file there that
+belongs to another user may be copied into the library instead of hard-linked,
+so give PUID and PGID the downloader's ids if you want links.
+
 That runs three containers: Postgres, Redis, and Fabled Curator itself, which
 holds the web app and every background worker lane. How much work each lane
 takes on at once is a control on its row under **Settings → Status**, live,
@@ -214,6 +221,10 @@ or dismiss. A re-export that changes a file's tags updates those suggestions.
   pictures were tagged by people and by the matcher. A wrong reference is
   taken off from there. Open one from a character tag's menu or its card in
   **Browse → Tags**.
+- **Words in pictures.** With the GPU agent, Curator reads the text in
+  every picture, so you can find a page by a line from it. Where the same
+  picture came from several posts, such as a translated release, the copy in
+  your language leads. See [Words in pictures](#words-in-pictures).
 - **Deduplication and provenance.** Everything that arrives is hashed and
   deduplicated by content, and every file keeps a record of where it came
   from.
@@ -309,6 +320,41 @@ its menu, and confirm; the menu also changes how long it works. A link that
 is turned off, has expired or never existed shows *This link doesn't work*.
 A link can't be turned back on.
 
+### Words in pictures
+
+**Reading them.** Turn on **Settings → GPU & models → Read the text in
+pictures**. It needs the [GPU agent](#the-gpu-agent): every still picture is
+queued for it, and new pictures each hour after that. The first time the agent
+reads one, it downloads its text reader (PP-OCRv5, about 180 MB, from
+ModelScope), and while reading it uses about 6 GB of the card's memory. The
+card shows how many pictures are read, how many have words, and which
+languages were found. Under it, **Re-read Japanese pages with manga-ocr**
+has the agent read again each line on a page named Japanese with a reader
+made for Japanese comic lettering (a second download, about 450 MB from
+Hugging Face, and 0.8 GB more of the card's memory).
+
+**Finding them.** Type in the gallery's filter box and pick *words written in
+the picture*. A picture matches when its text holds every word you typed, in
+any case and in any order, and a word counts inside a longer one too, so
+Japanese and Chinese, written without spaces, are found. It works alongside
+every other filter and can be kept as a saved search. A viewer finds only
+pictures released to them.
+
+**Your language on top.** With **Stack posts and their copies** on, in the
+gallery's layout menu, copies of the same picture from different posts, such
+as an original and its translation, fold into one tile.
+**Settings → Features → Posts → Preferred languages** is an ordered list; the
+copy whose text is in the first language on it leads its stack, and without a
+match the earliest copy does. A picture's language comes from the translation
+service below, so this needs it set up.
+
+**Translation service.** **Settings → Features → Posts → Post translation**
+translates non-English post titles and descriptions, and names the language
+of each picture's text. Point it at a self-hosted
+[LibreTranslate](https://libretranslate.com) server run without an API key, or
+any service that speaks its API, at the root or under `/v1`. Nothing is sent
+anywhere until you set its URL.
+
 ### The GPU agent
 
 Optional, and separate. If you have a desktop with a graphics card, you can run
@@ -332,7 +378,10 @@ screen: any S3-compatible bucket (MinIO, Garage, AWS S3, Backblaze B2) and a
 key that may add and read objects. Each night Fabled Curator then sends the
 database as a dated dump under `database/`, and every image and attachment
 once, named by its fingerprint, under `media/`. It never deletes from the
-bucket; the bucket's own retention thins old dumps. The first copy of a large
+bucket; the bucket's own retention thins old dumps. The dump goes uncompressed,
+so it takes several times the room of a compressed one; in return, a
+deduplicating tool that copies the bucket on (restic, borg) sends only what
+changed since the night before, not the whole dump. The first copy of a large
 library takes hours; a restart along the way carries on where it stopped
 rather than starting over.
 
@@ -378,6 +427,13 @@ docker compose -f docker-compose.single.yml up -d
 
 Migrations run automatically on start. Take a database backup first — Settings →
 Maintenance has one — because the schema moves forward and does not move back.
+
+**Upgrading from a release that ran as root:** on the first start, Curator
+gives every file in `config/` and `media/content/` to PUID:PGID (default
+1000:1000). On a large library that start takes a while, and later starts
+skip it. If the owner can't be changed, for example on an NFS export that
+maps root to nobody, Curator logs a warning and keeps running as root. Give
+the host folders to the user yourself, then restart.
 
 **Which build am I running?** The foot of Settings shows a version and a
 channel, and `/api/health` returns the same two fields. Each release is tagged

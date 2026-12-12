@@ -121,6 +121,15 @@
             <v-icon v-else>mdi-chevron-right</v-icon>
           </template>
         </v-list-item>
+
+        <v-list-item prepend-icon="mdi-file-restore-outline" :disabled="!state.exists || rereading" @click="rereadSkipped">
+          <v-list-item-title>Re-read skipped files</v-list-item-title>
+          <v-list-item-subtitle>Import again the files left in the folder as copies or rejects</v-list-item-subtitle>
+          <template #append>
+            <v-progress-circular v-if="rereading" indeterminate size="18" width="2" />
+            <v-icon v-else>mdi-chevron-right</v-icon>
+          </template>
+        </v-list-item>
       </v-list>
 
       <v-alert
@@ -195,6 +204,7 @@ const watched = ref(false)
 const pathError = ref('')
 const state = ref(null)
 const scanning = ref(false)
+const rereading = ref(false)
 const retrying = ref(false)
 const cleanupOn = ref(false)
 const cleanupDays = ref(7)
@@ -302,6 +312,19 @@ async function scanNow () {
   }
 }
 
+async function rereadSkipped () {
+  rereading.value = true
+  try {
+    await api.post('/api/import/trigger', { body: { mode: 'reread' } })
+    toast({ text: 'Re-reading the skipped files…', type: 'success' })
+    setTimeout(loadState, 3000)
+  } catch (e) {
+    toast({ text: `Re-read failed to start: ${e.message}`, type: 'error' })
+  } finally {
+    rereading.value = false
+  }
+}
+
 async function retryFailed () {
   retrying.value = true
   try {
@@ -326,10 +349,11 @@ const linkTitle = computed(() => {
   return 'Hard links: not known until a file arrives'
 })
 
-const pickupBy = computed(() => ({
-  watch: 'watched',
-  manual: 'scan now',
-}[state.value?.last_pickup?.triggered_by] ?? state.value?.last_pickup?.triggered_by))
+const pickupBy = computed(() => {
+  const p = state.value?.last_pickup
+  if (p?.scan_mode === 'reread') return 're-read skipped'
+  return { watch: 'watched', manual: 'scan now' }[p?.triggered_by] ?? p?.triggered_by
+})
 
 const pickupSummary = computed(() => {
   const p = state.value?.last_pickup

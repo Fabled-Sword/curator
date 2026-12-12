@@ -9,7 +9,7 @@ heartbeat, and the System view derives the state from it.
 
 from __future__ import annotations
 
-from backend.app.api.gpu import _accel_detail
+from backend.app.api.gpu import _accel_detail, _vram_detail
 from backend.app.api.system_health import _SEVERITY, _learned_state
 
 GPU = {"torch": {"device": "cuda"}, "onnx": {"device": "cuda"}}
@@ -57,3 +57,45 @@ def test_the_lease_keeps_only_a_bounded_report():
 def test_a_lease_without_a_report_adds_nothing():
     assert _accel_detail({}) == {}
     assert _accel_detail({"accel": None}) == {}
+
+
+PAUSED = {
+    "paused": True, "free_mb": 1500, "reserve_mb": 2048,
+    "reason": "only 1500 MB of GPU memory free, under the 2048 MB kept for this computer",
+}
+
+
+def test_an_agent_paused_to_give_its_computer_the_gpu_back_is_degraded_and_says_why():
+    """It keeps checking in while paused, so it would otherwise read as running
+    while its queue sits still."""
+    state, detail = _learned_state("GPU agent", "ok", 5, {"accel": GPU, "vram": PAUSED})
+    assert state == "degraded"
+    assert "paused to give the GPU back" in detail
+    assert PAUSED["reason"] in detail
+
+
+def test_an_agent_whose_guard_is_not_paused_is_running():
+    vram = {**PAUSED, "paused": False, "reason": None}
+    assert _learned_state("GPU agent", "ok", 5, {"accel": GPU, "vram": vram})[0] == "ok"
+
+
+def test_the_lease_keeps_only_a_bounded_vram_report():
+    body = {"vram": {"paused": "yes", "free_mb": "lots", "reserve_mb": 2048.4,
+                     "reason": "y" * 1000, "extra": "dropped"}}
+    kept = _vram_detail(body)["vram"]
+    assert kept == {"paused": False, "free_mb": None, "reserve_mb": 2048, "reason": "y" * 240}
+    assert _vram_detail({}) == {}
+
+
+def test_an_agent_whose_card_cannot_run_a_family_is_degraded_and_says_which():
+    vram = {"paused": False, "skipped": {"text": "the text reader cannot read a page"}}
+    state, detail = _learned_state("GPU agent", "ok", 5, {"accel": GPU, "vram": vram})
+    assert state == "degraded"
+    assert "text jobs: the text reader cannot read a page" in detail
+
+
+def test_the_lease_keeps_only_a_bounded_skip_list():
+    body = {"vram": {"paused": False, "skipped": {"text": "z" * 999, "a": 1, "b": 2, "c": 3, "d": 4}}}
+    skipped = _vram_detail(body)["vram"]["skipped"]
+    assert len(skipped) == 4
+    assert skipped["text"] == "z" * 240

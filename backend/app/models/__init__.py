@@ -34,6 +34,7 @@ from .item_release import CollectionEditor, ItemRelease
 from .library_audit_run import LibraryAuditRun
 from .ml_settings import MLSettings
 from .name_guess import NameGuess
+from .picture_text import PictureText
 from .post import Post
 from .post_attachment import PostAttachment, attachment_download_url
 from .presentation_review import PresentationReview
@@ -47,6 +48,7 @@ from .series_suggestion import SeriesSuggestion
 from .service_seen import ServiceSeen
 from .share_link import ShareLink
 from .sidecar_tag import sidecar_tag, sidecar_tag_rejection
+from .smaller_copy_pair import SmallerCopyPair
 from .source import Source
 from .tag import Tag, TagKind, image_tag
 from .tag_alias import TagAlias
@@ -93,8 +95,10 @@ __all__ = [
     "sidecar_tag",
     "sidecar_tag_rejection",
     "ServiceSeen",
+    "SmallerCopyPair",
     "ImageRecord",
     "NameGuess",
+    "PictureText",
     "CharacterProposal",
     "CharacterProposalExclusion",
     "ImageProvenance",

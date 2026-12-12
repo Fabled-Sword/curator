@@ -3,11 +3,13 @@
 Endpoints:
   POST /min-dimension/preview     synchronous SQL audit
   POST /min-dimension/delete      synchronous SQL delete (Tier-C token)
-  POST /audit                      async transparency / single_color start
+  POST /audit                      async transparency / single_color / smaller_copies start
   GET  /audit                      list recent audit_run rows
   GET  /audit/<id>                 single audit_run row
   POST /audit/<id>/apply           apply matched_ids deletes (Tier-C token)
   POST /audit/<id>/cancel          flip running audit to cancelled
+  GET  /audit/<id>/pairs           a smaller-copies run's pairs, for review
+  POST /audit/<id>/pairs/keep      mark pairs kept (or not) before applying
 
 Unused-tags retroactive prune intentionally NOT in this namespace —
 TagMaintenanceCard (Settings → Library → Tags)
@@ -30,7 +32,7 @@ from sqlalchemy import select
 from ..extensions import get_session
 from ..locations import CONTENT_ROOT
 from ..models import LibraryAuditRun
-from ..services import cleanup_service
+from ..services import cleanup_service, smaller_copies
 from ._responses import error_response as _bad
 
 cleanup_bp = Blueprint("cleanup", __name__, url_prefix="/api/cleanup")
@@ -113,7 +115,7 @@ async def audit_create():
     body = await request.get_json(silent=True) or {}
     rule = body.get("rule")
     params = body.get("params") or {}
-    if rule not in ("transparency", "single_color"):
+    if rule not in cleanup_service.AUDIT_RULES:
         return _bad("invalid_rule")
     if not isinstance(params, dict):
         return _bad("invalid_params")
@@ -183,6 +185,8 @@ async def audit_apply(audit_id: int):
         except ValueError as exc:
             return _bad("not_found", status=404, detail=str(exc))
         await session.commit()
+    # A smaller-copies run is applied in the background: it reads 'applying'
+    # until done, and its totals land in params.result.
     return jsonify({"deleted": deleted})
 
 
@@ -194,3 +198,50 @@ async def audit_cancel(audit_id: int):
         )
         await session.commit()
     return jsonify({"cancelled": True})
+
+
+@cleanup_bp.route("/audit/<int:audit_id>/pairs", methods=["GET"])
+async def audit_pairs(audit_id: int):
+    """One page of a smaller-copies run's pairs, least alike first, with what
+    applying the run would do now (`counts`)."""
+    try:
+        offset = max(int(request.args.get("offset", "0")), 0)
+        limit = min(max(int(request.args.get("limit", "24")), 1), 100)
+    except ValueError:
+        return _bad("invalid_page")
+    async with get_session() as session:
+        pairs, counts = await session.run_sync(lambda s: (
+            smaller_copies.list_pairs(s, audit_id=audit_id, offset=offset, limit=limit),
+            smaller_copies.review_counts(s, audit_id=audit_id),
+        ))
+    return jsonify({"pairs": pairs, "counts": counts, "offset": offset, "limit": limit})
+
+
+@cleanup_bp.route("/audit/<int:audit_id>/pairs/keep", methods=["POST"])
+async def audit_pairs_keep(audit_id: int):
+    """Mark pairs kept (the smaller copy stays when the run is applied) or not.
+    Body: {"keep": bool, "copy_ids": [int, ...]}; leave copy_ids out to mark
+    every pair of the run."""
+    body = await request.get_json(silent=True) or {}
+    keep = body.get("keep")
+    copy_ids = body.get("copy_ids")
+    if not isinstance(keep, bool):
+        return _bad("invalid_keep")
+    if copy_ids is not None and not (
+        isinstance(copy_ids, list) and all(isinstance(i, int) for i in copy_ids)
+    ):
+        return _bad("invalid_copy_ids")
+    async with get_session() as session:
+        status = (await session.execute(
+            select(LibraryAuditRun.status).where(LibraryAuditRun.id == audit_id)
+        )).scalar_one_or_none()
+        if status is None:
+            return _bad("not_found", status=404)
+        if status != "ready":
+            return _bad("audit_not_ready", current_status=status)
+        changed, counts = await session.run_sync(lambda s: (
+            smaller_copies.set_keep(s, audit_id=audit_id, keep=keep, copy_ids=copy_ids),
+            smaller_copies.review_counts(s, audit_id=audit_id),
+        ))
+        await session.commit()
+    return jsonify({"changed": changed, "counts": counts})

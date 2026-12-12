@@ -6,6 +6,7 @@ bandwidth for throughput), and watch GPU load + buffer occupancy + progress +
 the server-side queue. Config is env-seeded; the downloader count is adjustable
 here on the fly (GPU consumers autoscale between 1 and 2 on their own).
 """
+import inspect
 import logging
 
 from fastapi import FastAPI, Request
@@ -31,7 +32,17 @@ log = logging.getLogger("fc_agent.app")
 logbuf.install()
 cfg = Config.from_env()
 worker = Worker(cfg)
-app = FastAPI(title="Fabled Curator GPU agent")
+
+# FastAPI's built-in OpenTelemetry, off: the agent sends telemetry nowhere, and
+# with the opentelemetry-api the image resolves, FastAPI's call into its logs
+# API fails every request it tries to record ("get_logger() takes 1
+# positional argument"). Asked for only where FastAPI has the option.
+_NO_TELEMETRY = (
+    {"telemetry": {"tracing": False, "metrics": False, "logs": False, "operation_spans": False}}
+    if "telemetry" in inspect.signature(FastAPI.__init__).parameters
+    else {}
+)
+app = FastAPI(title="Fabled Curator GPU agent", **_NO_TELEMETRY)
 
 
 @app.middleware("http")
@@ -293,6 +304,7 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
    <div class=meter><div class=meter-h><span>buffer occupancy</span><b id=buflbl>—</b></div>
     <div class=bar><i id=bufbar></i></div></div>
   </div>
+  <div class=queue id=vramnote style="display:none"></div>
   <div class=queue id=pipe>downloaders — · consumers — · on GPU 0</div>
   <div class=queue id=queue>queue —</div>
  </section>
@@ -374,8 +386,17 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
   // Stale-page guard: if the server is a newer build than this page, the cached
   // controls may misbehave — tell the operator to reload.
   if(s.build && s.build!==PAGE_BUILD) verbanner.style.display='block'
-  state.textContent=st
-  state.className='n'+(busy?' busy':'')
+  // Paused by the VRAM guard: the computer's own apps need the GPU memory.
+  const vg=s.vram_guard, vpaused=!!(vg && vg.paused && running)
+  state.textContent=vpaused?'paused':st
+  state.className='n'+(busy?' busy':'')+(vpaused?' warn':'')
+  const skipped=(vg && vg.skipped)?Object.entries(vg.skipped):[]
+  const notes=[]
+  if(vpaused) notes.push('Paused to give the GPU back to this computer: '+(vg.reason||'too little GPU memory free'))
+  for(const [fam,why] of skipped) notes.push('Skipping '+fam+' jobs on this card: '+why+'. Lower the VRAM reserve to try again.')
+  if(s.text_tile_px && s.text_tile_px<2000) notes.push('Reading text in '+s.text_tile_px+' px tiles to fit this card (full resolution, more passes).')
+  vramnote.style.display=notes.length?'block':'none'
+  vramnote.textContent=notes.join(' · ')
   // Buttons follow the real state so you can't fight a transition: Start only
   // from stopped; Stop only while up; both disabled through "stopping" until the
   // backend truthfully lands on "stopped".
@@ -425,7 +446,8 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
    let dc='dot', lbl='stopped'
    if(!ok){ dc='dot red'; lbl='no token' }
    else if(st==='running'){ dc='dot '+(s.queue?'green':'amber'); lbl=s.queue?'running':'running · curator unreachable'
-    if(s.queue && cpuOnly(s).length){ dc='dot amber'; lbl='running · CPU only (degraded)' } }
+    if(s.queue && cpuOnly(s).length){ dc='dot amber'; lbl='running · CPU only (degraded)' }
+    if(vpaused){ dc='dot amber'; lbl='paused · GPU memory needed by this computer' } }
    else if(st==='starting'){ dc='dot amber'; lbl='starting…' }
    else if(st==='stopping'){ dc='dot amber'; lbl='stopping…' }
    dot.className=dc; connlbl.textContent=lbl

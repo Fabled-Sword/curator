@@ -43,6 +43,8 @@ export const useGalleryStore = defineStore('gallery', () => {
     describe: null,
     // Only pictures in this collection (Browse → Collections).
     collection_id: null,
+    // Only pictures whose read text holds every one of these words.
+    words: null,
   })
 
   // Set when a description search can't run yet: the server's status
@@ -223,6 +225,7 @@ export const useGalleryStore = defineStore('gallery', () => {
     if (filter.value.date_from) p.date_from = filter.value.date_from
     if (filter.value.date_to) p.date_to = filter.value.date_to
     if (filter.value.collection_id) p.collection_id = filter.value.collection_id
+    if (filter.value.words) p.words = filter.value.words
     return p
   }
 
@@ -276,8 +279,9 @@ export const useGalleryStore = defineStore('gallery', () => {
       date_from: _parseDate(q.date_from),
       date_to: _parseDate(q.date_to),
       similar_to: _toId(q.similar_to),
-      describe: _parseDescribe(q.describe),
+      describe: _parseText(q.describe),
       collection_id: _toId(q.collection_id),
+      words: _parseText(q.words),
     }
     describeSetup.value = null
     if (filter.value.similar_to) {
@@ -293,7 +297,9 @@ export const useGalleryStore = defineStore('gallery', () => {
   }
 
   function _truthy(v) { return v === '1' || v === 'true' || v === true }
-  function _parseDescribe(v) {
+  // A typed text filter (a description, words in pictures): at most 200
+  // characters, null when empty.
+  function _parseText(v) {
     const text = typeof v === 'string' ? v.trim().slice(0, 200) : ''
     return text || null
   }
@@ -390,6 +396,7 @@ function _scopeParams(f) {
   if (f.date_from) params.date_from = f.date_from
   if (f.date_to) params.date_to = f.date_to
   if (f.collection_id) params.collection_id = f.collection_id
+  if (f.words) params.words = f.words
   return params
 }
 
@@ -408,6 +415,7 @@ export function cloneFilter(f) {
     similar_to: f.similar_to,
     describe: f.describe,
     collection_id: f.collection_id ?? null,
+    words: f.words ?? null,
   }
 }
 
@@ -429,6 +437,7 @@ export function filterToQuery(f) {
   if (f.similar_to) q.similar_to = String(f.similar_to)
   if (f.describe) q.describe = f.describe
   if (f.collection_id) q.collection_id = String(f.collection_id)
+  if (f.words) q.words = f.words
   return q
 }
 
